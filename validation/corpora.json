@@ -62,7 +62,7 @@
   },
   "query": {
     "repo": "https://github.com/TanStack/query",
-    "commit": "de5619c39b8d8b729f97a773e88a62c50cede256",
+    "commit": "4d8da1e29e97ad5b0c151822d4962849515b4478",
     "paths": [
       "packages/query-core",
       "packages/react-query",
@@ -84,7 +84,7 @@
   },
   "typescript-eslint": {
     "repo": "https://github.com/typescript-eslint/typescript-eslint",
-    "commit": "a6d5c0a82b4e1f16e1f9b66dad412edf7f65ad50",
+    "commit": "d94e6893320bcca2af172c4080401b66e8d39030",
     "paths": [
       "packages"
     ],
@@ -102,6 +102,147 @@
     "commit": "545e1071bf41a1204741a4d0ebff9cf170c82a0d",
     "paths": [
       "internal/rules"
+    ]
+  },
+  "saas-starter": {
+    "repo": "https://github.com/nextjs/saas-starter",
+    "commit": "6e33e58b1e553a41fe22e6b941a7229a002de361",
+    "install": [
+      [
+        "pnpm",
+        "install",
+        "--frozen-lockfile",
+        "--ignore-scripts",
+        "--ignore-pnpmfile"
+      ]
+    ]
+  },
+  "express-typescript": {
+    "repo": "https://github.com/edwinhern/express-typescript",
+    "commit": "983fa0413659cd921c5754b00f7817903eb91364",
+    "install": [
+      [
+        "pnpm",
+        "install",
+        "--frozen-lockfile",
+        "--ignore-scripts",
+        "--ignore-pnpmfile"
+      ]
+    ]
+  },
+  "express-realworld": {
+    "repo": "https://github.com/gothinkster/node-express-realworld-example-app",
+    "commit": "30b68e1e881462b2f4164ea09ab4c4f5699c7b0b",
+    "install": [
+      [
+        "npm",
+        "ci",
+        "--ignore-scripts",
+        "--no-audit",
+        "--no-fund"
+      ]
+    ]
+  },
+  "nestjs-boilerplate": {
+    "repo": "https://github.com/brocoders/nestjs-boilerplate",
+    "commit": "9620f159eefe38f47747d02ab162852367c5472c",
+    "install": [
+      [
+        "npm",
+        "install",
+        "--ignore-scripts",
+        "--no-audit",
+        "--no-fund",
+        "--before=2026-12-25"
+      ]
+    ]
+  },
+  "immich": {
+    "repo": "https://github.com/immich-app/immich",
+    "commit": "85f70ad871b60e01142c2cb24b626e4c8292b557",
+    "paths": [
+      "server",
+      "packages",
+      "open-api",
+      "native/crates/native_core_node"
+    ],
+    "install": [
+      [
+        "pnpm",
+        "install",
+        "--frozen-lockfile",
+        "--ignore-scripts",
+        "--ignore-pnpmfile",
+        "--filter",
+        "immich..."
+      ],
+      [
+        "packages/sdk/node_modules/.bin/tsc",
+        "-p",
+        "packages/sdk"
+      ],
+      [
+        "packages/plugin-sdk/node_modules/.bin/tsc",
+        "-p",
+        "packages/plugin-sdk"
+      ],
+      [
+        "node",
+        "packages/plugin-sdk/node_modules/tsc-alias/dist/bin/index.js",
+        "-p",
+        "packages/plugin-sdk/tsconfig.json"
+      ]
+    ]
+  },
+  "excalidraw": {
+    "repo": "https://github.com/excalidraw/excalidraw",
+    "commit": "c2afe49b0c37eef1983e65fc6a4a15d873a1fd0c",
+    "paths": [
+      "packages",
+      "excalidraw-app",
+      "examples",
+      "scripts"
+    ],
+    "install": [
+      [
+        "pnpm",
+        "install",
+        "--frozen-lockfile",
+        "--ignore-scripts",
+        "--ignore-pnpmfile"
+      ]
+    ]
+  },
+  "apollo-server": {
+    "repo": "https://github.com/apollographql/apollo-server",
+    "commit": "a1803e74b8039cfb0b470a112e48d326ddb73e93",
+    "paths": [
+      "packages",
+      "smoke-test"
+    ],
+    "install": [
+      [
+        "npm",
+        "ci",
+        "--ignore-scripts",
+        "--no-audit",
+        "--no-fund"
+      ]
+    ]
+  },
+  "ky": {
+    "repo": "https://github.com/sindresorhus/ky",
+    "commit": "1feef4d0774c3704a5bf1e36f3c9f4e10367b72a",
+    "install": [
+      [
+        "npm",
+        "install",
+        "--no-package-lock",
+        "--ignore-scripts",
+        "--no-audit",
+        "--no-fund",
+        "--before=2026-12-25"
+      ]
     ]
   }
 }

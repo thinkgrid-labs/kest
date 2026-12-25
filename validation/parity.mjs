@@ -23,6 +23,9 @@ const work = join(here, "work/parity");
 const { compilerOptions: locked } = readJson(join(here, "locked.json"));
 const known = readJson(join(here, "known.json"));
 
+// As in crates/core/src/backend.rs.
+const LONGEST_MESSAGE = 4000;
+
 function readJson(path) {
   return JSON.parse(readFileSync(path, "utf8").replace(/^\s*\/\/.*$/gm, ""));
 }
@@ -59,6 +62,15 @@ function compareDiagnostics(name, config, cwd, report) {
       theirs.delete(last);
       last += `\n${line}`;
       theirs.set(last, / (TS\d+) /.exec(last)[1]);
+    }
+  }
+  // This tool cuts messages that print very large types.
+  for (const [key, code] of [...theirs]) {
+    const start = key.indexOf(` ${code} `) + code.length + 2;
+    const message = [...key.slice(start)];
+    if (message.length > LONGEST_MESSAGE) {
+      theirs.delete(key);
+      theirs.set(`${key.slice(0, start)}${message.slice(0, LONGEST_MESSAGE).join("")}...`, code);
     }
   }
   const mine = new Set();
@@ -241,17 +253,31 @@ function compareFixtures() {
   }
 }
 
+// Every `tsconfig.json` below `directory` but its own.
+function nestedConfigs(directory, found = [], root = true) {
+  for (const entry of readdirSync(directory, { withFileTypes: true })) {
+    const path = join(directory, entry.name);
+    if (entry.isDirectory() && !["node_modules", ".git"].includes(entry.name)) nestedConfigs(path, found, false);
+    else if (!root && entry.isFile() && entry.name === "tsconfig.json") found.push(path);
+  }
+  return found;
+}
+
 // Compares under `config`, which takes the place of the project's own `tsconfig.json` meanwhile: tsgolint uses the
-// nearest one to each file. The own one can be extended as `./tsconfig.original.json`.
+// nearest one to each file, so those further down are moved away too. The own one can be extended as
+// `./tsconfig.original.json`.
 function compareSources(name, cwd, config) {
+  const nested = nestedConfigs(cwd);
   const [used, original] = [join(cwd, "tsconfig.json"), join(cwd, "tsconfig.original.json")];
   if (existsSync(used) && !existsSync(original)) renameSync(used, original);
   writeFileSync(used, JSON.stringify(config));
+  for (const path of nested) renameSync(path, `${path}.aside`);
   try {
     const report = check("tsconfig.json", cwd);
     compareDiagnostics(name, "tsconfig.json", cwd, report);
     compareRules(name, "tsconfig.json", cwd, report);
   } finally {
+    for (const path of nested) renameSync(`${path}.aside`, path);
     rmSync(used);
     if (existsSync(original)) renameSync(original, used);
   }
@@ -354,6 +380,11 @@ const projects = {
   // Options that TypeScript 7 no longer has are replaced: they would be the only errors.
   "react-vite": ["bulletproof-react/apps/react-vite", { baseUrl: null }],
   "nextjs-app": ["bulletproof-react/apps/nextjs-app", { moduleResolution: "bundler" }],
+  "saas-starter": ["saas-starter", { baseUrl: null }],
+  "excalidraw": ["excalidraw", { baseUrl: null, checkJs: true }],
+  "nestjs-boilerplate": "nestjs-boilerplate",
+  "immich-server": "immich/server",
+  "ky": "ky",
 };
 const selected = process.argv.length > 2 ? process.argv.slice(2) : Object.keys(all);
 for (const name of selected) {

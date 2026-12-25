@@ -1,0 +1,7 @@
+{
+  // The project's own options without those that TypeScript 7 no longer knows, which cannot be removed by extending.
+  "compilerOptions": {
+    "target": "esnext", "module": "esnext", "moduleResolution": "bundler", "esModuleInterop": true, "skipLibCheck": true,
+    "strict": true, "types": ["vitest/globals"], "noEmit": true
+  }
+}
