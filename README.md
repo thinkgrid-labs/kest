@@ -1,21 +1,63 @@
-# Kest
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/brand/kest-banner-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="assets/brand/kest-banner-light.svg">
+    <img alt="Kest — Generate freely. Compile strictly. The strict software toolchain." src="assets/brand/kest-banner-light.svg" width="100%">
+  </picture>
+</p>
+
+# Kest — The strict TypeScript toolchain
 
 **Generate freely. Compile strictly.**
 
-A TypeScript checker and compiler with mandatory rules that code, configuration and comments cannot switch off. It is
-written in Rust, runs without Node.js, and uses no AI model.
+Kest is a Rust-powered software toolchain for **strict TypeScript checking, policy enforcement, and verified builds**. It is designed for developers, teams, and AI coding agents that want correctness checks to be build requirements, not optional suggestions.
 
-> This is a development version. Nothing is published yet. CI tests it on Linux, macOS and Windows.
+Kest works with ordinary TypeScript and existing `tsconfig.json` projects. It is not a new language, a new type system, or an AI model. The ambition is a correctness-first software toolchain; TypeScript is the first supported language.
 
-## Why
+> **Development preview.** Kest is under active development. No package or release is published yet. The source can be built locally; the CI workflow tests Linux, macOS, and Windows.
 
-Coding agents write more and more TypeScript. When a build fails, the easy way out is `any`, `as T`, `!` or
-`// @ts-ignore`. Each makes the error disappear without fixing it. Lint rules catch these, but a comment or a config
-change turns the rule off again.
+[Quick start](#quick-start) · [Why Kest?](#why-kest) · [What it enforces](#what-kest-enforces) · [Adoption](docs/adopting.md) · [CI integration](docs/ci.md) · [Architecture](docs/architecture.md)
 
-Here, those are build failures. No comment or setting disables them, and no output is written until the code passes.
+## Why Kest?
 
-## Example
+AI coding agents can generate substantial amounts of code in seconds. But when a compiler complains, the fastest edit is sometimes the wrong one: adding `any`, asserting a type that is not known, ignoring a diagnostic, or weakening a compiler setting. These shortcuts also affect human-written code.
+
+TypeScript provides a powerful type system and strict compiler options. Linters provide valuable additional rules. Both remain useful. The gap is that a contributor can sometimes relax those settings or suppress those diagnostics in the same change that introduces a problem.
+
+Kest makes a different trade-off: **code must meet an explicit compile-time policy before Kest writes new build output.** Mandatory rules cannot simply be disabled in source comments or compiler configuration. Legitimate exceptions and incremental migration have separate, reviewable mechanisms.
+
+### The goal
+
+Make generated and human-written software subject to the same deterministic quality gate. Developers and AI agents should get actionable feedback that explains what failed, why it failed, and how to fix it rather than how to silence it.
+
+Kest's engineering principles are **Knowledge, Enforcement, Strictness, and Trust**:
+
+- Understand the code using semantic analysis, not text matching alone.
+- Enforce mandatory checks rather than relying only on advice.
+- Fail closed if verification cannot finish.
+- Produce stable, inspectable evidence of what was checked.
+
+## What Kest enforces
+
+| Capability | What Kest does |
+| --- | --- |
+| Strict TypeScript checking | Locks essential compiler settings and reports attempts to weaken them. |
+| Type discipline | Reports explicit, implicit, and leaked `any`, unverified assertions, and non-null shortcuts. |
+| Diagnostic integrity | Reports prohibited suppression directives and the errors they would hide. Approved type tests use a separate controlled mechanism. |
+| Async correctness | Flags unhandled or misused promises, including discarded promises. |
+| Control flow | Detects unreachable code, accidental switch fallthrough, and missing returns. |
+| Verified compilation | Checks each referenced project before writing new build output; incomplete verification never counts as success. |
+| Deterministic reports | Provides stable diagnostic codes, locations, explanations, remediation, and a versioned JSON report for tooling and CI. |
+
+See the [full rule reference and known gaps](docs/rules.md). Kest preserves normal type inference and allows project settings that do not weaken its mandatory checks.
+
+## See it in action
+
+A declaration that bypasses type checking is reported as a build error:
+
+```typescript
+export let a: any = 1;
+```
 
 ```text
 $ kest build
@@ -30,98 +72,151 @@ error[ANY001]: explicit `any` is not allowed
 failed: 1 error(s), 0 warning(s); nothing was written
 ```
 
-`--format json` gives agents and CI the same information as structured data.
+Use a real type or let TypeScript infer the type:
 
-## Use
+```typescript
+export const a = 1;
+```
 
-Building needs only [rustup](https://rustup.rs); it installs the pinned Rust version. The first build takes several
-minutes.
+Kest can explain a rule independently with `kest explain ANY001`. With `--format json`, the same diagnostic information is available to AI agents, CI systems, and other developer tools.
+
+## Quick start
+
+### Install from source
+
+Install [rustup](https://rustup.rs/) and the standard Rust native build prerequisites for your system. The repository pins its Rust toolchain. The first build may take several minutes.
 
 ```bash
 git clone https://github.com/thinkgrid-labs/kest.git
 cd kest
-cargo install --locked --path crates/cli     # installs `kest`
-
-cd your-project
-kest check     # verify
-kest build     # verify, then compile
+cargo install --locked --path crates/cli
 ```
 
-Run it in a directory with a `tsconfig.json`, or name one with `-p`. Projects it references are checked as well.
-`explain ANY001` describes a rule. `--help` lists all options.
+Node.js is not needed to run the installed Kest binary. Your application's own dependencies and development workflow may still require it.
 
-| Exit code | Meaning |
-|---|---|
-| 0 | Every mandatory check ran and passed. With `--migration`, recorded violations can remain |
-| 1 | The project has violations |
-| 2 | The command line or project path is wrong |
-| 3 | No verdict: the toolchain could not finish. Never treat this as a pass |
-
-## What it enforces
-
-- No explicit, implicit or leaked `any`
-- `null` and `undefined` handled; no `value!`
-- No type assertion the compiler cannot verify
-- No `@ts-ignore`, `@ts-expect-error` or `@ts-nocheck`; the errors they hide are reported too
-- No unhandled or misused promises
-- No unreachable code, accidental fallthrough or missing return
-- Every other error TypeScript reports under `strict`
-
-Your `tsconfig.json` still controls everything else. Settings that would weaken these rules are overridden with a
-warning. The [rules](docs/rules.md) page has the full list and the known gaps.
-
-## Existing projects
-
-Most will fail at first. `kest baseline` records what is there, so that only new violations fail. The few
-violations worth keeping go into a reviewed file, each with a reason, an owner and an end date. See
-[Adopting on existing code](docs/adopting.md).
-
-## In CI
-
-The tool cannot stop someone from removing it from the workflow. [Enforcing it in CI](docs/ci.md) shows which repository
-settings are needed, above all when coding agents can open pull requests.
-
-## How it works
-
-The compiler is [tsrs](https://github.com/oxc-project/tsrs), a Rust port of TypeScript 7. It parses, checks and compiles.
-A separate policy layer decides whether the result is good enough, and only its approval allows writing output. Each
-project runs in its own process with a time and memory limit. If anything goes wrong there, the answer is "no verdict",
-never a pass.
-
-More in [Architecture](docs/architecture.md).
-
-## Limitations
-
-- **It does not make TypeScript sound or memory-safe.** Type guards and declaration files are still trusted.
-- **It depends on a young compiler.** We compare it with Microsoft's `tsc` and list every known difference, but tsrs is
-  less than three months old.
-- **Linux and Windows are untested.**
-- Every run checks everything again; there is no incremental mode.
-- No Yarn Plug'n'Play, watch mode, editor integration or automatic fixes.
-
-## Development
+### Check and build a TypeScript project
 
 ```bash
-cargo test --workspace                          # includes the projects in fixtures/
-UPDATE_EXPECTED=1 cargo test --workspace        # after an intended change; review the difference
-cargo clippy --workspace --all-targets -- -D warnings
+cd /path/to/your-project
+kest check
+kest build
+```
+
+Run Kest where your `tsconfig.json` lives, or choose one with `-p`. Project references are followed automatically.
+
+| Command | Purpose |
+| --- | --- |
+| `kest check` | Verify the project without emitting build output. |
+| `kest build` | Verify the project, then compile if policy permits. |
+| `kest check --format json` | Produce a structured verification report. |
+| `kest explain ANY001` | Explain a diagnostic and its remediation. |
+| `kest baseline` | Establish a controlled migration baseline; see the adoption guide for required options. |
+| `kest --help` | See supported commands and options. |
+| `kest --version` | Show the tool, compiler, and policy versions. |
+
+### Exit codes
+
+| Code | Meaning |
+| --- | --- |
+| `0` | Verification passed under the selected policy; with `--migration`, recorded violations can remain. |
+| `1` | Policy or compiler violations. |
+| `2` | Invalid CLI options or project path. |
+| `3` | No verdict: verification could not finish. Never treat this as a pass. |
+
+For strict automation, inspect the [JSON report schema](schema/report.schema.json) as well as the exit code. A migration result is not a strict pass.
+
+## Adopt Kest on an existing project
+
+Existing applications do not need to fix every violation on day one. Kest provides a baseline for existing violations and narrowly scoped exceptions with a reason, owner, and expiry date.
+
+```bash
+kest baseline --owner "platform team" --reason "Gradual adoption" --expires 2027-03-31
+kest check --migration
+```
+
+The date above is an example; set an appropriate future expiry for your project. The baseline prevents new violations while the team pays down existing ones. Expired or unused entries are rejected. An explicit migration result is not the same as a strict pass.
+
+Read [Adopting Kest on existing code](docs/adopting.md) for the baseline lifecycle, reviewed exceptions, and type-test support.
+
+## Enforce Kest in CI
+
+Kest is especially useful when human developers and AI coding agents share the same repository. The required CI check should use a trusted binary and policy configuration that the contributor cannot change unilaterally.
+
+```bash
+kest check --require-coverage
+```
+
+For a production enforcement setup, use protected workflow and policy files, pin the Kest binary, and use `--trusted` with approved exceptions plus `--expect-policy` to identify the expected policy. See the [complete CI integration guide](docs/ci.md).
+
+**Trust boundary:** Kest cannot stop someone who controls the binary, CI workflow, or approval mechanism from bypassing verification. A hash identifies evidence; it does not make an untrusted process trustworthy.
+
+## How Kest works
+
+Kest pairs the Rust-based [tsrs](https://github.com/oxc-project/tsrs) TypeScript compiler engine with an independent policy layer. The compiler reports type and semantic findings; the policy evaluates mandatory rules, coverage, exceptions, and the verdict. Only the policy's approval permits writing new compiled output.
+
+```text
+TypeScript source + project configuration
+                    |
+                    v
+          Parse and type-check
+                    |
+                    v
+     Mandatory policy + coverage checks
+              /                 \\
+       not verified           verified
+              |                  |
+       diagnostics          compile and write
+       no new output         verified output
+```
+
+Each referenced project is verified in a worker process with time and memory limits. Reports include tool, compiler and policy identifiers; Kest returns no verdict on a compiler failure or incomplete check. The compiler backend is separated from the policy so they can evolve independently.
+
+For build integrity, output-state records, and compiler parity, see [Architecture](docs/architecture.md).
+
+## Current scope and limitations
+
+Kest is a developing toolchain, not a proof of program correctness.
+
+- TypeScript is the supported language today. Further languages or compiler backends are a longer-term direction, not a supported feature.
+- Kest does not make TypeScript sound or memory-safe, and it cannot prove business logic correctness. Type guards and installed declaration files remain trust boundaries.
+- The compiler backend is young. Kest compares diagnostics with Microsoft's `tsc` and type-aware findings with tsgolint, and documents [known differences](docs/rules.md#known-gaps).
+- A failed build does not make output from an earlier successful build current; use Kest's output state and build only from verified inputs.
+- Each run checks the project in full; incremental builds, watch mode, Yarn Plug'n'Play, editor integration, formatting, bundling, and automatic fixes are not currently supported.
+
+## Documentation
+
+- [Rules and diagnostics](docs/rules.md) — mandatory checks, locked settings, and known gaps.
+- [Adopting Kest](docs/adopting.md) — baselines, reviewed exceptions, type tests, and common fixes.
+- [CI integration](docs/ci.md) — trusted policy, required checks, and enforcement boundaries.
+- [Architecture](docs/architecture.md) — compiler backend, policy engine, process limits, and build integrity.
+- [Report schema](schema/report.schema.json) — machine-readable verification reports.
+
+## Development and validation
+
+```bash
+cargo test --workspace --locked
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo fmt --all -- --check
 cargo deny check
 ```
 
-The comparison with other tools needs Node.js 22 and downloads public projects:
+For intentional fixture changes, run `UPDATE_EXPECTED=1 cargo test --workspace` and review the diff. The [CI workflow](.github/workflows/ci.yml) checks formatting, dependency security, cross-platform tests, compiler parity, and reproducible builds.
+
+Parity validation requires Node.js 22 and downloads public test projects:
 
 ```bash
-cargo build --release
+cargo build --release --locked
 npm ci --ignore-scripts --prefix validation
 node validation/fetch.mjs hono typescript tsgolint
-node validation/parity.mjs                      # must end with "no unexplained difference"
-node validation/workspaces.mjs                  # npm, pnpm and Yarn workspaces
-node validation/licenses.mjs                    # after changing a dependency
+node validation/parity.mjs fixtures hono typescript rule-cases
+node validation/workspaces.mjs
+node validation/licenses.mjs
 ```
 
-`validation/real-world.mjs` measures time, memory and findings on larger projects.
+`validation/real-world.mjs` measures time, memory, and findings on larger projects. See the validation scripts for details.
 
 ## License
 
-[Apache-2.0](LICENSE). It contains tsrs and other libraries; see [NOTICE](NOTICE) and
-[THIRD-PARTY-LICENSES.txt](THIRD-PARTY-LICENSES.txt).
+Kest is licensed under [Apache-2.0](LICENSE). It includes tsrs and other libraries; see [NOTICE](NOTICE) and [THIRD-PARTY-LICENSES.txt](THIRD-PARTY-LICENSES.txt).
+
+Maintained by [ThinkGrid Labs](https://github.com/thinkgrid-labs).
