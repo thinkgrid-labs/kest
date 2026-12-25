@@ -252,6 +252,12 @@ fn message(started: &Started, variable: &Variable, context: &RuleContext<'_>) ->
     }
 }
 
+/// Whether a file can return a promise past its error handling. That takes these words: the compiler does not accept
+/// keywords that are written with escapes.
+pub(crate) fn may_escape(text: &str) -> bool {
+    text.contains("async") && (text.contains("try") || text.contains("using"))
+}
+
 /// What it means that `value` is returned without `await`, and the places that this concerns. None if it means nothing:
 /// the promise cannot be rejected and nothing runs too early.
 pub(crate) fn escape(value: P<Node>, context: &mut RuleContext<'_>) -> Option<(String, Vec<(Role, Span)>)> {
