@@ -1,0 +1,30 @@
+# docs/ci.md, with one difference: the program comes from a workflow run, because there is no release yet.
+name: Trial of docs/ci.md
+on: pull_request
+permissions:
+  contents: read
+  actions: read
+jobs:
+  strict:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # The approved exceptions, from a branch that only the policy owners can push to.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: trial/strict-policy
+          path: .trusted
+      - run: npm ci --ignore-scripts
+      # The program from the release, not the one in node_modules: the pull request can change that.
+      - run: |
+          gh run download 51807726862 --repo "$GITHUB_REPOSITORY" --name dist --dir dist && mv "dist/kest-v$VERSION-linux-x64.tar.gz" kest.tar.gz
+          echo "$SHA256  kest.tar.gz" | sha256sum --check
+          tar -xzf kest.tar.gz --strip-components 1
+        working-directory: ${{ runner.temp }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: 0.1.0
+          SHA256: ea5a379a0877b6197bda30c9815962a60b2b145965627a7574f827ba042ff546
+      - run: |
+          "$RUNNER_TEMP/kest" check --trusted .trusted --require-coverage --expect-policy 6393533e44849cc9b8771e6df104d99b75f6f8893de66da313c48f6af33c061d
