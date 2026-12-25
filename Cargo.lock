@@ -301,11 +301,12 @@ checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 
 [[package]]
 name = "kest"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "kest_backend_tsrs",
  "kest_core",
  "lexopt",
+ "mimalloc-safe",
  "serde",
  "serde_json",
  "tempfile",
@@ -313,7 +314,7 @@ dependencies = [
 
 [[package]]
 name = "kest_backend_tsrs"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "kest_core",
  "memory-stats",
@@ -330,7 +331,7 @@ dependencies = [
 
 [[package]]
 name = "kest_core"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",

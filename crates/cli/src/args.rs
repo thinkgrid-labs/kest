@@ -26,6 +26,8 @@ pub(crate) enum Command {
     Check,
     /// Verify, then write output.
     Build,
+    /// Write a first configuration.
+    Init,
     /// Record existing violations.
     Baseline(Baseline),
     /// Describe a rule.
@@ -68,6 +70,7 @@ pub(crate) struct Options {
     pub(crate) expected_policy: Option<String>,
 }
 
+const COMMANDS: [&str; 5] = ["check", "build", "init", "baseline", "explain"];
 const DEFAULT_LIMITS: Limits = Limits { timeout: Duration::from_secs(600), memory: 4096 };
 /// Below this the compiler cannot even load its standard library.
 const MIN_MEMORY: usize = 64;
@@ -76,7 +79,7 @@ const MIN_MEMORY: usize = 64;
 pub(crate) fn parse(raw: impl IntoIterator<Item = std::ffi::OsString>) -> (Format, Result<Args, String>) {
     let mut format = Format::default();
     let args = parse_into(lexopt::Parser::from_args(raw), &mut format);
-    (format, args.map_err(|error| error.to_string()))
+    (format, args.map_err(|error| format!("{error}; see `kest --help`")))
 }
 
 /// Options that only `baseline` takes.
@@ -144,9 +147,8 @@ fn parse_into(mut parser: lexopt::Parser, format: &mut Format) -> Result<Args, l
             Long("shrink") => baseline.shrink = true,
             Value(value) if name.is_none() => {
                 let value = value.string()?;
-                if !["check", "build", "baseline", "explain"].contains(&value.as_str()) {
-                    let message = format!("unknown command `{value}`; use `check`, `build`, `baseline` or `explain`");
-                    return Err(message.into());
+                if !COMMANDS.contains(&value.as_str()) {
+                    return Err(format!("unknown command `{value}`").into());
                 }
                 name = Some(value);
             }
@@ -154,13 +156,14 @@ fn parse_into(mut parser: lexopt::Parser, format: &mut Format) -> Result<Args, l
             other => return Err(other.unexpected()),
         }
     }
-    let name = name.ok_or("a command is required: `check`, `build`, `baseline` or `explain`")?;
+    let name = name.ok_or("a command is required, such as `check` or `build`")?;
     if name != "baseline" && !baseline.is_empty() {
         return Err("`--owner`, `--reason`, `--expires` and `--shrink` belong to `baseline`".into());
     }
     let command = match name.as_str() {
         "check" => Command::Check,
         "build" => Command::Build,
+        "init" => Command::Init,
         "baseline" => {
             // A baseline is always about migrating, and approval comes after it is written.
             if options.migration || options.trusted.is_some() {

@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::process::Command;
 
-use common::{BIN, files, fixtures, json, names, outline, project, run};
+use common::{BIN, files, fixtures, json, names, outline, project, report, run, scratch};
 use serde_json::Value;
 
 fn assert_expected(fixture: &str, report: &Value) {
@@ -185,6 +185,44 @@ fn usage_errors_are_reported_in_the_requested_format() {
         assert_eq!(output.status.code(), Some(2), "{args:?}");
         assert_eq!(json(&output)["status"], "error");
     }
+}
+
+#[test]
+fn a_missing_configuration_says_what_to_do() {
+    let directory = scratch("no-config", &[("inner/src/index.ts", "export const a = 1;\n")]);
+    let inner = directory.join("inner");
+    let error = |args: &[&str]| report(&inner, args).1["error"].as_str().unwrap().to_owned();
+    // The one above is named, but never used by itself.
+    assert!(error(&["check"]).contains("there is one in `"), "{}", error(&["check"]));
+    assert!(!error(&["check", "-p", "other"]).contains("there is one"));
+    fs::remove_file(directory.join("tsconfig.json")).unwrap();
+    assert_eq!(report(&inner, &["check"]).0, 2);
+    // Unless the machine that runs the tests has one further up.
+    assert!(error(&["check"]).contains("kest init") || error(&["check"]).contains("there is one in"));
+}
+
+#[test]
+fn init_writes_a_configuration_that_passes() {
+    let source = "export const first = (all: readonly string[]): string => all[0] ?? \"\";\nconsole.log(first([]));\n";
+    let directory = scratch("init", &[("src/index.ts", source)]);
+    let config = directory.join("tsconfig.json");
+    fs::remove_file(&config).unwrap();
+    assert_eq!(run(&directory, &["init"]).status.code(), Some(0));
+    let (code, built) = report(&directory, &["build", "--require-coverage"]);
+    assert_eq!(code, 0, "{built:#}");
+    // No setting in it is overridden, does nothing, or is unknown.
+    assert_eq!(built["diagnostics"].as_array().unwrap().len(), 0, "{built:#}");
+    assert!(directory.join("dist/index.js").is_file());
+}
+
+#[test]
+fn init_changes_nothing_that_exists() {
+    let directory = scratch("init-again", &[]);
+    let config = directory.join("tsconfig.json");
+    let before = fs::read(&config).unwrap();
+    assert_eq!(report(&directory, &["init"]).0, 2);
+    assert_eq!(report(&directory, &["init", "-p", "missing"]).0, 2);
+    assert_eq!(fs::read(&config).unwrap(), before);
 }
 
 #[test]

@@ -1,0 +1,158 @@
+name: Packages
+
+# Builds what a release consists of, and installs and runs it on every supported system. Publishes nothing.
+on:
+  workflow_call:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/dist.yml
+      - .github/workflows/release.yml
+      - packaging/**
+      - crates/cli/**
+      - Cargo.*
+      - rust-toolchain.toml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: packages-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # No build cache here: what other runs left behind must not get into a release.
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { platform: linux-x64, os: ubuntu-24.04 }
+          - { platform: linux-arm64, os: ubuntu-24.04-arm }
+          - { platform: darwin-x64, os: macos-15-intel }
+          - { platform: darwin-arm64, os: macos-15 }
+          - { platform: win32-x64, os: windows-2022 }
+          - { platform: win32-arm64, os: windows-11-arm }
+    name: build ${{ matrix.platform }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -qy musl-tools
+      - run: rustup show active-toolchain || rustup toolchain install
+      - run: packaging/build.sh ${{ matrix.platform }} programs
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: program-${{ matrix.platform }}
+          path: programs
+          if-no-files-found: error
+
+  pack:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: program-*
+          path: programs
+          merge-multiple: true
+      - run: node packaging/pack.mjs programs dist
+      # The same programs under another version, to test upgrades with.
+      - run: node packaging/pack.mjs programs next --version 99.0.0
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist
+          path: dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: next
+          path: next/*.tgz
+          retention-days: 1
+
+  install:
+    needs: pack
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-22.04, node: 18, with: npm }
+          - { os: ubuntu-24.04, node: 24, with: "npm,pnpm,yarn,bun" }
+          - { os: ubuntu-24.04-arm, node: 24, with: "npm,pnpm,yarn,bun" }
+          - { os: macos-15-intel, node: 22, with: npm }
+          - { os: macos-26-intel, node: 24, with: "npm,pnpm,yarn,bun" }
+          - { os: macos-15, node: 22, with: npm }
+          - { os: macos-26, node: 24, with: "npm,pnpm,yarn,bun" }
+          - { os: windows-2022, node: 22, with: npm }
+          - { os: windows-2025, node: 24, with: "npm,pnpm,yarn" }
+          - { os: windows-11-arm, node: 24, with: "npm,pnpm,yarn" }
+    name: install on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ matrix.node }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: next
+          path: next
+      - if: contains(matrix.with, 'pnpm')
+        run: npm install --global pnpm@10.33.0 yarn@1.22.22
+      - if: contains(matrix.with, 'bun')
+        run: npm install --global bun@1.4.4
+      - run: node packaging/test.mjs dist next --with ${{ matrix.with }}
+
+  # Old and unusual distributions, without a network, as an unprivileged user.
+  distributions:
+    needs: pack
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, platform: linux-x64 }
+          - { os: ubuntu-24.04-arm, platform: linux-arm64 }
+    name: distributions, ${{ matrix.platform }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist
+      - run: |
+          (cd dist && sha256sum --check SHA256SUMS)
+          mkdir program && tar -xzf dist/kest-v*-${{ matrix.platform }}.tar.gz -C program --strip-components 1
+          for image in alpine:3.18 debian:11 rockylinux:8 amazonlinux:2 ubuntu:20.04; do
+            echo "== $image"
+            docker pull -q $image
+            docker run --rm --network none --user 1000 -v "$PWD/program:/opt/kest:ro" -v "$PWD/fixtures:/fixtures:ro" $image sh -ec '
+              cp -r /fixtures/valid/inference /tmp/good && cd /tmp/good
+              /opt/kest/kest --version && /opt/kest/kest build && ls dist/*.js
+              cp -r /fixtures/invalid/explicit-any /tmp/bad && cd /tmp/bad
+              code=0; /opt/kest/kest check > /dev/null || code=$?; test $code = 1'
+          done
+      - run: docker run --rm -v "$PWD:/kest:ro" -w /kest node:24-alpine node packaging/test.mjs dist
