@@ -199,6 +199,7 @@ fn promises_of_unknown_origin_are_never_named() {
         "client.refetch(), [local()];",
         "on(\"a\", async () => { await client.refetch(); });",
         "on(\"a\", async () => client.refetch());",
+        "on(\"a\", async () => { try { await client.refetch(); } catch { local().catch(() => undefined); } });",
         "on(\"a\", () => { return client.refetch(); });",
         "on(\"a\", some ? client.refetch : local);",
         // Not a lost failure but a mistake.
