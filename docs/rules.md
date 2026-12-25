@@ -18,6 +18,8 @@ own codes, such as `TS2322`.
 | SUP002 | `@ts-nocheck` | Baseline |
 | PRM001 | A promise nobody waits for or handles, also behind `void` | Exception, [approved function](adopting.md#4-name-functions-that-handle-their-own-failures) or baseline |
 | PRM002 | A promise where a plain value or a synchronous callback is expected | Exception, approved function (callbacks only) or baseline |
+| PRM003 | [A promise in a variable that can fail before it has a handler](#promises-in-variables) | Exception, approved function or baseline |
+| PRM004 | [`return load()` in a `try` that has to see the result](#returning-a-promise-from-a-try) | Exception or baseline |
 | FLW001 | Code that cannot run | Baseline |
 | FLW002 | A `case` that falls through | Baseline |
 | RET001 | A path that returns nothing | Baseline |
@@ -58,6 +60,64 @@ router.get("/articles", (request, response, next) => {
 
 Here the line that handles the failure is in plain sight. Kest still trusts the handler itself: if `next` fails, that
 failure is lost as well.
+
+### Promises in variables
+
+A promise that fails while nothing handles it is an unhandled rejection. Node.js then ends the process, and it makes no
+difference that the code would have awaited the promise a moment later:
+
+```ts
+const orders = loadOrders();
+const user = await loadUser(); // If the orders fail while this waits, nothing handles it.
+return { user, orders: await orders };
+```
+
+PRM003 follows each promise that a function starts and keeps in a variable, through conditions, loops, `switch` and
+`try`. It reports a promise once and names the places, at most four, where it goes wrong:
+
+| `role` in the report | On some way through the function |
+|---|---|
+| `waitsHere` | The function waits for something else, and the promise has no handler yet |
+| `droppedHere` | The function ends, or a loop goes on, and nobody looked at the promise |
+| `overwrittenHere` | The variable gets another value first |
+
+Start both where they are awaited together, or one after the other:
+
+```ts
+const [orders, user] = await Promise.all([loadOrders(), loadUser()]);
+```
+
+These count as looking at the promise: `await`, `return`, `.then` and `.catch`, passing it to a function, and storing
+it elsewhere. Mentioning it does not, as in `if (orders)`, `typeof orders` or `void orders`. `orders.catch(handler)`
+gives a new promise, which fails if `handler` does. So that one has to be handled as well, unless the handler plainly
+cannot fail, like `() => {}`.
+
+Not reported, because nothing can go wrong:
+
+- A promise that is already fulfilled, such as `Promise.resolve(1)`. `Promise.resolve(other)` is as good as `other`.
+- Waiting for something that is no promise or is settled already, as in `await null` and `await Promise.resolve()`.
+  Node.js looks for unhandled rejections only after that.
+- Two conditions that exclude each other: a promise started `if (a)` and awaited `if (a)`, while `a` does not change.
+
+It makes no difference that a failure is unlikely, or that the code is a test.
+
+### Returning a promise from a `try`
+
+`return load()` in an `async` function hands the promise to the caller, and the function is over. A `catch` around it never
+sees the failure, and `finally` runs before the work is done:
+
+```ts
+try {
+  return load(); // Write `return await load();`
+} catch {
+  return fallback;
+}
+```
+
+PRM004 reports this only where a `catch` or `finally` is left behind. Anywhere else, `return load()` is fine. A promise
+that is already fulfilled is not reported, and neither is one in an `async` generator, where `return` waits by itself.
+
+An approved function is still reported here, because the approval says nothing about when its work is done.
 
 ## Project
 
@@ -101,12 +161,21 @@ The tool does not make TypeScript sound. It believes what code declares about it
   field, additions to global types
 - Overloads: the listed signatures are not compared closely with the function behind them
 
-Promises that are stored and never looked at again are not reported, and neither is a failure that is caught and dropped,
-as in `load().catch(() => {})`, or a handler that fails itself, as in `load().catch(() => { throw new Error(); })`.
+A failure that is caught and dropped is not reported, as in `load().catch(() => {})`. Neither is a handler that fails
+itself in a statement, as in `load().catch(() => { throw new Error(); });`.
 
-An `async` callback that an arrow function returns is missed if it is the whole body, as in
-`const make: () => () => void = () => async () => { ... }`, or if the return type is in parentheses, as in
-`(): (() => void) => { return async () => { ... }; }`.
+PRM003 is about variables of one function. It says nothing about a promise
+
+- in a property, a class field, a variable outside of the function, or one that an inner function uses
+- that also has another name (`const same = orders`), or was passed to a function, whatever that does with it
+- in a variable that can also be empty, such as `let orders: Promise<Order[]> | undefined`
+- in a list, except the one that `.map(...)` returns. A list counts as looked at once anything uses it
+- of a type that only behaves like a promise, such as `PromiseLike` or the queries of some database libraries
+- made by `new Promise(...)`, or by a function of the project, that does not show how it can fail
+- that is lost because a call between its start and its `await` throws an error
+
+It remembers the conditions that it sees. A property counts as unchanged until the function itself assigns one with that
+name, so a way that only a change from outside opens is missed.
 
 A call of an [approved function](adopting.md#4-name-functions-that-handle-their-own-failures) can still lose a failure if:
 

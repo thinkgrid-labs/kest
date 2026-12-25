@@ -46,6 +46,7 @@ same.
 | Message | What to do |
 |---|---|
 | Time limit | Raise `--timeout`, in seconds. The default is 600 |
+| A function is too large to follow its promises | Split the function that the message names. No option raises this limit |
 | Memory limit | Raise `--memory`, in MiB for each project. The default is 4096. Splitting a project with references lowers it |
 | The built-in policy is not the expected one | Kest was updated. Compare the versions, then update `--expect-policy` |
 | A file changed during the run | Something writes to the project, such as a watcher or a formatter. Run again |

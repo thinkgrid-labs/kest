@@ -36,6 +36,9 @@ kest (supervisor)
 1. **Output needs an approval.** Only the policy can create the value that the write step requires. Code that writes
    unverified output does not compile.
 2. **A pass needs proof of work.** The backend lists which checks finished. If one is missing, there is no verdict.
+   [behavior.rs](../crates/backend-tsrs/src/behavior.rs) follows promises through a function with a fixed number of steps.
+   Steps are counted, not timed, so the answer is the same on every machine. A function that needs more is named, and
+   there is no verdict either.
 3. **What is checked is what is written.** Every file read from disk is recorded with its SHA-256. If a file changes
    during the run, there is no verdict.
 4. **Referenced projects are checked, not trusted.** Declarations in their output directories are ignored. The
@@ -49,6 +52,23 @@ kest (supervisor)
    It reads the code as written. It does not track what values flow where.
 8. **Nothing that was found is left out.** A use of a type that the compiler could not resolve is usually the consequence of
    another error. It still counts and still needs its own entry in a baseline. Only the text output shortens the list.
+
+## Following promises
+
+PRM003 needs more than the type of an expression: it asks what happens to a promise on each way through a function.
+
+1. **Choose.** While the other rules visit a file, functions are noted that keep a promise in a variable. Only those are
+   looked at again.
+2. **Walk.** [flow.rs](../crates/backend-tsrs/src/behavior/flow.rs) goes through the function once, in the order in which
+   it runs. It carries the promises that are still open, and joins them where ways meet. A loop is walked twice, the
+   first time to learn what one round leaves to the next.
+3. **Rule out.** [conditions.rs](../crates/backend-tsrs/src/behavior/conditions.rs) remembers what earlier conditions say.
+   It is only used to drop ways that cannot be taken, never to add a report.
+4. **Judge.** [outcome.rs](../crates/backend-tsrs/src/behavior/outcome.rs) decides whether a promise can fail and whether an
+   `await` waits. What it does not know is not reported.
+
+It does not follow values through other functions. The gaps that follow from this are in
+[rules.md](rules.md#known-gaps).
 
 ## Writing output
 
@@ -72,7 +92,8 @@ code through in practice. The rest are listed in [rules.md](rules.md#known-gaps)
 
 [parity.mjs](../validation/parity.mjs) compares this tool with Microsoft's `tsc` and with tsgolint. Each known difference
 is recorded in [known.json](../validation/known.json) by file and position. Where Kest is stricter on purpose, the
-difference is only counted: discarded promises and base classes of type `any`, which tsgolint accepts. Nothing that
+difference is only counted: discarded promises and base classes of type `any`, which tsgolint accepts. PRM003 has no
+counterpart there. Nothing that
 tsgolint reports may be missing without an entry. Any other difference fails. Run it before and after changing the tsrs
 version, and delete the entries it reports as gone.
 

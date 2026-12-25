@@ -30,7 +30,7 @@ Kest makes a different trade-off: **code must meet an explicit compile-time poli
 
 Detect JavaScript and TypeScript that is demonstrably dangerous, beyond ordinary type correctness, and keep it out of the build. Generated and human-written software pass the same deterministic quality gate. Developers and AI agents should get actionable feedback that explains what failed, why it failed, and how to fix it rather than how to silence it.
 
-Today Kest enforces type strictness and correct use of promises. Analysis of runtime behavior and of security problems is planned and not built yet; see [Vision and roadmap](docs/roadmap.md).
+Today Kest enforces type strictness and correct use of promises, including some promises that fail before anything handles them. Wider analysis of runtime behavior is in progress, and analysis of security problems is not built yet; see [Vision and roadmap](docs/roadmap.md).
 
 Kest's engineering principles are **Knowledge, Enforcement, Strictness, and Trust**:
 
@@ -46,7 +46,7 @@ Kest's engineering principles are **Knowledge, Enforcement, Strictness, and Trus
 | Strict TypeScript checking | Locks essential compiler settings and reports attempts to weaken them. |
 | Type discipline | Reports explicit, implicit, and leaked `any`, unverified assertions, and non-null shortcuts. |
 | Diagnostic integrity | Reports prohibited suppression directives and the errors they would hide. Approved type tests use a separate controlled mechanism. |
-| Async correctness | Flags unhandled or misused promises, including discarded promises. |
+| Async correctness | Flags unhandled or misused promises: discarded ones, ones in a variable that can fail before they have a handler, and ones that leave a `try` before they finish. |
 | Control flow | Detects unreachable code, accidental switch fallthrough, and missing returns. |
 | Verified compilation | Checks each referenced project before writing new build output; incomplete verification never counts as success. |
 | Deterministic reports | Provides stable diagnostic codes, locations, explanations, remediation, and a versioned JSON report for tooling and CI. |
