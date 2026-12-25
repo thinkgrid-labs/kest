@@ -225,17 +225,12 @@ impl TsrsSession {
         if declarations {
             self.report(&program.get_declaration_diagnostics(context, None))?;
         }
-        let has_type_errors = self.findings.iter().any(|finding| matches!(finding.kind, FindingKind::Compiler(_)));
 
         let rules = facts::type_aware_rules().map_err(BackendError::Failed)?;
         let found = Self::on_checkers(program, files, |checker, file| {
             FileFacts::new(file, &working_directory).type_aware(program, checker, &rules)
         })?;
-        // A type the compiler could not resolve behaves as `any`, and its uses are usually echoes of an error already
-        // reported. They are held back only while the project fails anyway: with no compiler error left, every one of
-        // them is reported and fails the project itself.
-        self.findings
-            .extend(found.into_iter().filter(|finding| !(has_type_errors && finding.message.contains("error typed"))));
+        self.findings.extend(found);
         // Errors found while the rules ran, such as missing global types.
         self.report(&program.get_global_diagnostics(context))?;
         Ok(())

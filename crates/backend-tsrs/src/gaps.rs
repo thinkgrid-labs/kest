@@ -11,7 +11,7 @@ use tsrs_core::P;
 use tsrs_lint::rule::{Listener, Rule, RuleContext};
 use tsrs_lint::utils;
 
-/// The message for a type that could not be resolved. Such findings are held back while there are compiler errors.
+/// The message for a type that could not be resolved, in the words that mark it as such.
 const UNSAFE_ERROR: &str = "Unsafe assignment of an error typed value";
 
 /// A finding, the node it is about and what is wrong.

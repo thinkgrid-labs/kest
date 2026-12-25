@@ -64,7 +64,7 @@
       "type": "array",
       "items": {
         "type": "object",
-        "required": ["code", "rule", "severity", "message", "location", "explanation", "remediation", "compilerCode", "fingerprint", "promisesFrom"],
+        "required": ["code", "rule", "severity", "message", "location", "explanation", "remediation", "compilerCode", "fingerprint", "promisesFrom", "unresolved"],
         "properties": {
           "code": { "type": "string" },
           "rule": { "type": "string" },
@@ -75,6 +75,7 @@
           "remediation": { "type": "string" },
           "compilerCode": { "type": ["string", "null"] },
           "fingerprint": { "type": "string" },
+          "unresolved": { "type": "boolean", "description": "Whether this is about a type that the compiler could not resolve. If compiler errors stand as well, it probably goes away with them, so fix those first." },
           "promisesFrom": {
             "type": "array",
             "description": "For a promise nobody waits for: the functions of installed packages that return the promises. Empty if even one promise comes from anywhere else, or if it is not certain what made it or what the function was called with.",

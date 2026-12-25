@@ -109,10 +109,9 @@ function compareRules(name, config, cwd, report) {
   const input = Buffer.from(JSON.stringify({ version: 2, configs: [{ file_paths: files.map((file) => resolve(cwd, file)), rules }] }));
   const { stdout, status } = run(tsgolint, ["headless"], { cwd, input, encoding: "buffer" });
   if (status !== 0) throw new Error(`${name}: tsgolint ended with ${status}: ${stdout.toString().slice(0, 1000)}`);
-  // While a project has compiler errors, uses of the types they break are held back as echoes.
-  const hasErrors = report.diagnostics.some(({ compilerCode }) => compilerCode);
+  const texts = new Map();
+  const textOf = (file) => texts.get(file) ?? texts.set(file, readFileSync(resolve(cwd, file))).get(file);
   const theirs = new Set();
-  let echoes = 0;
   // Frames: length (4 bytes, little endian), kind (1 = finding), JSON.
   for (let at = 0; at < stdout.length;) {
     const length = stdout.readUInt32LE(at);
@@ -124,15 +123,12 @@ function compareRules(name, config, cwd, report) {
     if (!CODES[rule]) throw new Error(`${name}: tsgolint: ${text}`);
     // Reported where `any` is written, as ANY001.
     if (message.id === "unsafeToAnyTypeAssertion") continue;
-    if (hasErrors && /error typed|error type/.test(message.description)) echoes++;
-    else theirs.add(`${CODES[rule]} ${shown(cwd, file)}:${range.pos}-${range.end}`);
+    theirs.add(`${CODES[rule]} ${shown(cwd, file)}:${range.pos}-${range.end}`);
   }
   // Stricter on purpose: tsgolint accepts a discarded promise in `return void save()` and a base class of type `any`.
-  const texts = new Map();
   const isStricter = ({ code, message, location: { file, start } }) => {
     if (code === "ANY003") return message.endsWith("as a base class");
-    if (!texts.has(file)) texts.set(file, readFileSync(resolve(cwd, file)));
-    return code === "PRM001" && /\bvoid[\s(]*$/.test(texts.get(file).subarray(0, start.offset).toString("utf8"));
+    return code === "PRM001" && /\bvoid[\s(]*$/.test(textOf(file).subarray(0, start.offset).toString("utf8"));
   };
   const mine = new Set();
   let stricter = 0;
@@ -142,8 +138,7 @@ function compareRules(name, config, cwd, report) {
     if (!theirs.has(key) && isStricter(diagnostic)) stricter++;
     else mine.add(key);
   }
-  const notes = [[echoes, "echoes of compiler errors held back"], [stricter, "stricter on purpose"]];
-  const note = notes.filter(([count]) => count > 0).map((parts) => parts.join(" ")).join(", ");
+  const note = stricter > 0 ? `${stricter} stricter on purpose` : "";
   settle(name, "rules", theirs.size, difference(theirs, mine), difference(mine, theirs), note);
 }
 

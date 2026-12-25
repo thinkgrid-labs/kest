@@ -1,2 +1,3 @@
 warning COV001 - -
 error TSC001 src/index.ts:1:19 TS2307
+error ANY003 src/index.ts:1:46 -

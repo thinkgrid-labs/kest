@@ -253,8 +253,18 @@ impl FileFacts<'_> {
                 findings.push(self.finding(kind, message, self.at(Some(range.pos), Some(range.end))));
             }
         });
+        for finding in &mut findings {
+            finding.unresolved = is_about_unresolved(&finding.message);
+        }
         Ok(findings)
     }
+}
+
+/// Whether a type-aware finding is about a type that could not be resolved. The rules say so only in their text, each in
+/// its own words.
+fn is_about_unresolved(message: &str) -> bool {
+    ["error typed", "`error` typed", "`error` type typed"].iter().any(|words| message.contains(words))
+        || message.ends_with("value of type error")
 }
 
 /// Upstream rule messages append advice after the first sentence, some of which our policy forbids (`void`). The
@@ -324,6 +334,26 @@ mod tests {
         }
         for text in ["", " why", " 2345", "TS2345", " TS", " TS2345x", " TS2345,TS1", " why TS2345", " TS99999999999"] {
             assert_eq!(expected_code(&format!("// @ts-expect-error{text}")), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn unresolved_types_are_told_from_any_and_from_names() {
+        for message in [
+            "Unsafe assignment of an error typed value",
+            "Unsafe argument of type error typed assigned to a parameter of type string",
+            "Unsafe member access .a on an `error` typed value",
+            "Unsafe call of a(n) `error` type typed value",
+            "Unsafe return of a value of type error",
+        ] {
+            assert!(is_about_unresolved(message), "{message}");
+        }
+        for message in [
+            "Unsafe assignment of an any value",
+            "Unsafe member access .error on an `any` value",
+            "Unsafe type assertion: type '\"error\"' is more narrow than the original type",
+        ] {
+            assert!(!is_about_unresolved(message), "{message}");
         }
     }
 

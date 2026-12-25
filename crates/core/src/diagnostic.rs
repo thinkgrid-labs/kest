@@ -73,6 +73,9 @@ pub struct Diagnostic {
     /// For a promise nobody waits for: the functions of installed packages that return the promises, as the exceptions
     /// file names them. Empty if even one promise comes from anywhere else.
     pub promises_from: Vec<LibraryFunction>,
+    /// Whether this is about a type that the compiler could not resolve. If compiler errors stand as well, it probably
+    /// goes away with them.
+    pub unresolved: bool,
 }
 
 impl Diagnostic {
@@ -100,6 +103,7 @@ impl Diagnostic {
             compiler_code,
             fingerprint,
             promises_from: Vec::new(),
+            unresolved: false,
         }
     }
 

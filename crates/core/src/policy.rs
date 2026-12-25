@@ -9,7 +9,7 @@ use crate::exceptions::{Acceptances, Ledger};
 use crate::rule::Rule;
 
 /// Version of the rule set, in every machine-readable report. Raise it when a rule or locked flag changes.
-pub const VERSION: &str = "0.3";
+pub const VERSION: &str = "0.4";
 
 /// A compiler flag the policy controls.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -244,7 +244,7 @@ fn diagnose(finding: &Finding) -> Diagnostic {
     };
     let diagnostic =
         Diagnostic::new(rule, finding.message.clone(), finding.location.clone(), compiler_code, &finding.context);
-    Diagnostic { promises_from: finding.promises_from.clone(), ..diagnostic }
+    Diagnostic { promises_from: finding.promises_from.clone(), unresolved: finding.unresolved, ..diagnostic }
 }
 
 /// The rule a TypeScript error code belongs to. TypeScript keeps its codes stable across releases.
