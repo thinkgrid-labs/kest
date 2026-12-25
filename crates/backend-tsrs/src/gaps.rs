@@ -11,6 +11,8 @@ use tsrs_core::P;
 use tsrs_lint::rule::{Listener, Rule, RuleContext};
 use tsrs_lint::utils;
 
+use crate::callbacks::handles_its_failures;
+
 /// The message for a type that could not be resolved, in the words that mark it as such.
 const UNSAFE_ERROR: &str = "Unsafe assignment of an error typed value";
 
@@ -112,7 +114,7 @@ fn misused_method(method: P<Node>, checker: &mut Checker) -> Option<Gap> {
         return None;
     }
     let method_type = checker.get_type_at_location(method);
-    if returns(checker, method, method_type) != Some(Returns::Promise) {
+    if returns(checker, method, method_type) != Some(Returns::Promise) || handles_its_failures(method, checker) {
         return None;
     }
     for &part in parts {

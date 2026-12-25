@@ -1,6 +1,6 @@
 //! Turns what tsrs knows about one source file into neutral findings.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use kest_core::{ExpectedError, Finding, FindingKind, LibraryFunction, LineIndex, Location};
@@ -14,8 +14,9 @@ use tsrs_lint::payload::{ConfiguredRule, deserialize_payload};
 use tsrs_lint::rule::{RuleContext, trim_node_range, visit_lint_nodes};
 use tsrs_lint::utils::get_function_head_loc;
 
+use crate::callbacks::handles_its_failures;
 use crate::gaps;
-use crate::promises::Packages;
+use crate::promises::{self, Packages};
 
 /// The type-aware rules reused from tsrs, with options no project configuration can reach. `void promise` still
 /// leaves a rejection unhandled, so it does not count as handling one.
@@ -202,6 +203,7 @@ impl FileFacts<'_> {
         let mut packages = Packages::default();
         // By position in `reported`.
         let mut origins: BTreeMap<usize, Vec<LibraryFunction>> = BTreeMap::new();
+        let mut harmless: BTreeSet<usize> = BTreeSet::new();
         for config in configured {
             let mut rule = tsrs_lint::registry::create_rule(config)?;
             let mut context = RuleContext {
@@ -222,6 +224,13 @@ impl FileFacts<'_> {
                 }
                 for index in before..context.diagnostics.len() {
                     let Some(diagnostic) = context.diagnostics.get(index).cloned() else { continue };
+                    if config.name == "no-misused-promises"
+                        && promises::callback(&diagnostic, node, &context)
+                            .is_some_and(|callback| handles_its_failures(callback, context.checker))
+                    {
+                        harmless.insert(index);
+                        continue;
+                    }
                     let origin = packages.origin(&diagnostic, node, &mut context);
                     if !origin.is_empty() {
                         origins.insert(index, origin);
@@ -232,7 +241,7 @@ impl FileFacts<'_> {
         let mut findings = Vec::new();
         for (index, diagnostic) in reported.into_iter().enumerate() {
             // `x as any` is reported where `any` is written, and the result is followed as an `any` value.
-            if diagnostic.message.id == "unsafeToAnyTypeAssertion" {
+            if diagnostic.message.id == "unsafeToAnyTypeAssertion" || harmless.contains(&index) {
                 continue;
             }
             let name = diagnostic.rule.as_deref().unwrap_or_default();

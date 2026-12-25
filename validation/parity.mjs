@@ -109,8 +109,14 @@ function compareRules(name, config, cwd, report) {
   const input = Buffer.from(JSON.stringify({ version: 2, configs: [{ file_paths: files.map((file) => resolve(cwd, file)), rules }] }));
   const { stdout, status } = run(tsgolint, ["headless"], { cwd, input, encoding: "buffer" });
   if (status !== 0) throw new Error(`${name}: tsgolint ended with ${status}: ${stdout.toString().slice(0, 1000)}`);
+  // Looser on purpose: an async callback that is one `try` with a `catch` handles its failure itself. Only its place is
+  // looked at here; crates/cli/tests/callbacks.rs has the conditions.
   const texts = new Map();
   const textOf = (file) => texts.get(file) ?? texts.set(file, readFileSync(resolve(cwd, file))).get(file);
+  const isLooser = (key) => {
+    const [, file, end] = /^PRM002 (.*):\d+-(\d+)$/.exec(key) ?? [];
+    return file && /^\s*(=>)?\s*\{\s*try\s*\{/.test(textOf(file).subarray(Number(end)).toString("utf8"));
+  };
   const theirs = new Set();
   // Frames: length (4 bytes, little endian), kind (1 = finding), JSON.
   for (let at = 0; at < stdout.length;) {
@@ -138,8 +144,11 @@ function compareRules(name, config, cwd, report) {
     if (!theirs.has(key) && isStricter(diagnostic)) stricter++;
     else mine.add(key);
   }
-  const note = stricter > 0 ? `${stricter} stricter on purpose` : "";
-  settle(name, "rules", theirs.size, difference(theirs, mine), difference(mine, theirs), note);
+  const missing = difference(theirs, mine);
+  const unexplained = missing.filter((key) => !isLooser(key));
+  const notes = [[stricter, "stricter on purpose"], [missing.length - unexplained.length, "callbacks that handle their failure"]];
+  const note = notes.filter(([count]) => count > 0).map((parts) => parts.join(" ")).join(", ");
+  settle(name, "rules", theirs.size, unexplained, difference(mine, theirs), note);
 }
 
 function listing(directory, found = new Map(), root = directory) {
