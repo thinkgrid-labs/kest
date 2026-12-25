@@ -151,6 +151,7 @@ fn execute(engine: &mut dyn Engine, backend: &BackendIdentity, args: &Args) -> (
         Err(Stop::NoVerdict(message)) => (stopped(backend, message), EXIT_NO_VERDICT),
     };
     report.command = Some(name);
+    report.policy.full_coverage_required = args.options.require_coverage;
     (report, code)
 }
 
@@ -171,9 +172,12 @@ impl<'a> Run<'a> {
     fn new(backend: &'a BackendIdentity, args: &'a Args) -> Result<Self, Stop> {
         let options = &args.options;
         let fingerprint = policy::fingerprint(backend);
-        if options.expected_policy.as_ref().is_some_and(|expected| *expected != fingerprint) {
-            let reason = format!("the built-in policy is not the expected one; its fingerprint is {fingerprint}");
-            return Err(Stop::NoVerdict(reason));
+        if let Some(expected) = options.expected_policy.as_ref().filter(|expected| **expected != fingerprint) {
+            return Err(Stop::NoVerdict(format!(
+                "the built-in policy is not the expected one: `--expect-policy` names {expected}, and {TOOL} {VERSION} has \
+                 {fingerprint}. Either another version is installed, or the expected value is out of date. Whoever \
+                 maintains the check decides which"
+            )));
         }
         let (working_directory, config) = locate(options.project.as_deref()).map_err(Stop::Usage)?;
         let base = config.rsplit_once('/').map_or("", |(base, _)| base).to_owned();

@@ -226,6 +226,16 @@ fn init_changes_nothing_that_exists() {
 }
 
 #[test]
+fn another_policy_is_no_verdict_and_says_why() {
+    let directory = project("valid/promises", "other-policy");
+    let (code, report) = report(&directory, &["check", "--require-coverage", "--expect-policy", "0000"]);
+    let error = report["error"].as_str().unwrap();
+    assert_eq!((code, &report["status"]), (3, &Value::from("error")));
+    assert!(error.contains("`--expect-policy` names 0000") && error.contains("maintains the check"), "{error}");
+    assert_eq!(report["policy"]["fullCoverageRequired"], true);
+}
+
+#[test]
 fn version_names_the_policy_and_the_compiler() {
     let output = run(&fixtures(), &["--version"]);
     let text = String::from_utf8(output.stdout).unwrap();

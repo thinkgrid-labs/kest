@@ -336,7 +336,10 @@ impl Rule {
                 "Wait for both together, as in `await Promise.all([a(), b()])`, or start this one only where it is \
                  awaited. If some paths do not need it, start it after they have left."
             }
-            Self::EscapingPromise => "Write `return await ...`.",
+            Self::EscapingPromise => {
+                "Write `return await ...`. The `catch` then sees the failure for the first time, so check that it only \
+                 accepts what you expect."
+            }
             Self::UnreachableCode => "Delete the code, or correct the condition or early exit before it.",
             Self::Fallthrough => {
                 "End the case with `break`, `return` or `throw`. To share a body, stack the empty `case` labels."
