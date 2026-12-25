@@ -37,7 +37,7 @@ const projects = {
   "nestjs-boilerplate": { kind: "NestJS", path: "nestjs-boilerplate" },
   "immich-server": { kind: "NestJS, pnpm monorepo", path: "immich/server" },
   "apollo-server": { kind: "npm monorepo, project references", path: "apollo-server", references: true },
-  "ky": { kind: "library", path: "ky" },
+  "ky": { kind: "library", path: "ky", replaced: { rootDir: "./source" } },
 };
 
 const run = (bin, args, cwd) => {
