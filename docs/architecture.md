@@ -47,6 +47,8 @@ kest (supervisor)
 7. **A type is not evidence of origin.** [promises.rs](../crates/backend-tsrs/src/promises.rs) follows a value to the
    call or `new` that made it, through at most 16 names, members and calls, and gives up at anything it does not know.
    It reads the code as written. It does not track what values flow where.
+8. **Nothing that was found is left out.** A use of a type that the compiler could not resolve is usually the consequence of
+   another error. It still counts and still needs its own entry in a baseline. Only the text output shortens the list.
 
 ## Writing output
 
@@ -69,7 +71,9 @@ made in tsgolint are not in tsrs 7.1.0. [gaps.rs](../crates/backend-tsrs/src/gap
 code through in practice. The rest are listed in [rules.md](rules.md#known-gaps).
 
 [parity.mjs](../validation/parity.mjs) compares this tool with Microsoft's `tsc` and with tsgolint. Each known difference
-is recorded in [known.json](../validation/known.json) by file and position. Any other difference fails. Run it before and
+is recorded in [known.json](../validation/known.json) by file and position. Two kinds are deliberate and only counted:
+discarded promises that tsgolint accepts, and async callbacks that
+[handle every failure](rules.md#async-callbacks), which it reports. Any other difference fails. Run it before and
 after changing the tsrs version, and delete the entries it reports as gone.
 
 ## Not supported

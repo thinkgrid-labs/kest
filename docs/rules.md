@@ -25,6 +25,33 @@ own codes, such as `TS2322`.
 
 Errors under a removed `@ts-ignore` are reported too, so one directive can lead to two reports.
 
+A type that the compiler cannot resolve behaves as `any`, so one missing package can lead to hundreds of ANY003. The JSON
+report lists them all and marks each with `unresolved`. The text output only counts them while there are compiler errors.
+Fix those first.
+
+### Async callbacks
+
+PRM002 reports an `async` function where nobody waits for it, because its failure would be lost. It accepts one that
+handles every failure itself:
+
+```ts
+router.get("/articles", async (request, response, next) => {
+  try {
+    response.json(await load(request.query));
+  } catch (error) {
+    next(error);
+  }
+});
+```
+
+- The whole body is one `try` with a `catch` that is not empty. Nothing comes before or after it.
+- The parameters are plain names, without default values or patterns.
+- `catch` and `finally` contain no `throw` and no `await`.
+- Nothing that could be a promise is returned without `await`.
+
+The function is written where it is passed. A name, as in `router.get("/", list)`, is not followed. Like
+`load().catch(next)`, this trusts that `next` itself does not fail.
+
 ## Project
 
 These can never be accepted, except COV001.
@@ -34,9 +61,23 @@ These can never be accepted, except COV001.
 | CFG001 (warning) | A setting that would weaken a rule. It is overridden |
 | CFG002 | A project that cannot be verified as configured |
 | CFG003 (warning) | A setting that does nothing here |
-| COV001 | Source that no checked project includes. A warning, or an error with `--require-coverage` |
+| COV001 | [Source that nothing checks](#source-that-nothing-checks). A warning, or an error with `--require-coverage` |
 | EXC001 - EXC004 | An exception that is malformed, expired, unused or not approved |
 | TST001 | A type test whose expected error is missing |
+
+### Source that nothing checks
+
+COV001 names, in the directory of the root `tsconfig.json` and below:
+
+- TypeScript that no checked project includes
+- TypeScript in an installed package that the project imports
+- JavaScript that the project imports, that lies in a directory with checked sources, or that a hand-written declaration
+  describes. With `allowJs`, JavaScript that the project includes is checked like TypeScript
+
+It does not name JavaScript in a directory of its own, in the directory of a package (`eslint.config.js`), or beside a
+source of the same name, which is taken for compiled output. It never looks into hidden directories, and knows nothing of
+other languages such as `.vue`. In a project whose framework runs JavaScript files by their place, such as Next.js, turn
+on `allowJs` and include them.
 
 ## Locked compiler settings
 
@@ -46,7 +87,15 @@ settings are the project's choice.
 
 ## Known gaps
 
-The tool does not make TypeScript sound. Type guards (`value is User`) and installed declaration files are believed.
+The tool does not make TypeScript sound. It believes what code declares about itself:
+
+- Type guards (`value is User`) and assertion functions (`asserts value is User`), whatever their body does
+- Installed declaration files, and declarations in the project: `declare const`, `declare module`, `declare` on a class
+  field, additions to global types
+- Overloads: the listed signatures are not compared closely with the function behind them
+
+Promises that are stored and never looked at again are not reported, and neither is a failure that is caught and dropped,
+as in `load().catch(() => {})`.
 
 A call of an [approved function](adopting.md#4-name-functions-that-handle-their-own-failures) can still lose a failure if:
 
@@ -68,5 +117,12 @@ These are reported although they are fine:
 - An async callback for a function with several overloads, one of which accepts a promise
 - `any` passed to a rest parameter whose type is a union of tuples of `unknown`
 - A skipped element of type `any` in `const [, second] = row`
-- A spread tuple that contains a value whose type could not be resolved
 - `import.defer(...)`
+
+These are reported by design, and come up in many projects:
+
+- Fields without a value in classes that a framework fills, such as NestJS DTOs and TypeORM entities (NUL001, or NUL003 with
+  `!`). Kest cannot see that they are filled. See [NestJS](adopting.md#nestjs).
+- `expect.any(...)` and similar matchers, whose type is `any` (ANY003)
+- An `async` function passed to `removeEventListener`, which never calls it (PRM002)
+- `describe` and `it` of `node:test`, which return a promise (PRM001). Write `await it(...)`, or accept the line

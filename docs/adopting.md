@@ -9,7 +9,8 @@ kest check
 ```
 
 TypeScript 7 itself rejects some older settings, such as `baseUrl` and `moduleResolution: "node"`. Fix those first. No
-baseline covers them.
+baseline covers them. Also generate what your build generates, such as a database client. [Troubleshooting](troubleshooting.md)
+lists the usual errors.
 
 ## 2. Record what is there
 
@@ -25,6 +26,7 @@ This writes `strict-baseline.json`. From then on only new violations fail.
 - Each entry matches one line of code in one file, with a count. Moving the line is fine. Changing it is not.
 - When you fix a violation, its entry becomes an error. `kest baseline --shrink` removes it. Nothing adds to
   an existing baseline.
+- A new version of Kest can report more. If so, fix what is new, or delete the baseline and write a new one.
 - It ends on the given date, at most a year away.
 
 When the baseline is empty, delete it and drop `--migration`.
@@ -51,7 +53,11 @@ Some violations are right to keep. List them in `strict-exceptions.json`, beside
 ```
 
 Every field is required. There are no wildcards, no exceptions for a whole file, and no way to turn a rule off. Every
-run lists the exceptions it used. An entry that is expired or matches nothing fails the build.
+run lists the exceptions it used. An entry that is expired or matches nothing fails the build. So does an accepted line
+once somebody edits it, because its fingerprint changes.
+
+`file` is relative to `strict-exceptions.json`. The report names files relative to where you run Kest, and files outside of
+that with their full path, so for a package beside yours write `../other/src/ids.ts`.
 
 ## 4. Name functions that handle their own failures
 
@@ -166,6 +172,12 @@ React ignores the promise a handler returns, so an error in it is lost.
 <button onClick={() => { save().catch(showError); }}>Save</button>
 ```
 
+An `async` handler is accepted if it [handles every failure itself](rules.md#async-callbacks):
+
+```tsx
+<button onClick={async () => { try { await save(); } catch (error) { showError(error); } }}>Save</button>
+```
+
 If many handlers look alike, write the wrapper once:
 
 ```ts
@@ -179,6 +191,34 @@ export const handled =
 ```tsx
 <form onSubmit={handled(form.handleSubmit(submit), showError)} />
 ```
+
+### Express
+
+Express 4 ignores the promise of a handler. Put the whole body in `try` and pass the error to `next`, as in the
+[example](rules.md#async-callbacks). Express 5 waits for the promise, and its types say so, so nothing is reported there.
+
+### NestJS
+
+Every field of a DTO or an entity is reported, because its class never sets it:
+
+```ts
+// NUL001, and NUL003 with `email!: string`
+export class CreateUser {
+  @IsEmail()
+  email: string;
+}
+```
+
+The report is right: `new CreateUser().email` is `undefined`. Nothing in the code says that a pipe fills it, so Kest has no
+setting for it. For existing classes use the baseline: it matches each line. For new ones, let a schema make the type, so
+that nobody can forget the check:
+
+```ts
+const CreateUser = z.object({ email: z.email() });
+type CreateUser = z.infer<typeof CreateUser>;
+```
+
+Do not write `declare email: string` instead. It silences the report and is no safer.
 
 ### Generic function constraints
 

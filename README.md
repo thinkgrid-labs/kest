@@ -46,7 +46,7 @@ Kest's engineering principles are **Knowledge, Enforcement, Strictness, and Trus
 | Strict TypeScript checking | Locks essential compiler settings and reports attempts to weaken them. |
 | Type discipline | Reports explicit, implicit, and leaked `any`, unverified assertions, and non-null shortcuts. |
 | Diagnostic integrity | Reports prohibited suppression directives and the errors they would hide. Approved type tests use a separate controlled mechanism. |
-| Async correctness | Flags unhandled or misused promises, including discarded promises. |
+| Async correctness | Flags unhandled or misused promises, including discarded promises. Accepts callbacks that handle every failure themselves. |
 | Control flow | Detects unreachable code, accidental switch fallthrough, and missing returns. |
 | Verified compilation | Checks each referenced project before writing new build output; incomplete verification never counts as success. |
 | Deterministic reports | Provides stable diagnostic codes, locations, explanations, remediation, and a versioned JSON report for tooling and CI. |
@@ -140,7 +140,9 @@ The date above is an example; set an appropriate future expiry for your project.
 
 Some library functions handle the failure of their own promises, such as React Query's `invalidateQueries`. An owner can approve them by package, version, function, and options. Calls that Kest cannot follow are still reported.
 
-Read [Adopting Kest on existing code](docs/adopting.md) for the baseline lifecycle, reviewed exceptions, approved promise functions, and type-test support.
+Read [Adopting Kest on existing code](docs/adopting.md) for the baseline lifecycle, reviewed exceptions, approved promise functions, and type-test support. It has notes for React, Express, and NestJS. If something is unclear, start with [Troubleshooting](docs/troubleshooting.md).
+
+Kest is tried on public projects at pinned commits, among them Next.js, React with Vite, Express, and NestJS applications, libraries, and npm, pnpm, and Yarn repositories. None of them passes as it is; each can start with a baseline once its own TypeScript 7 errors are fixed. To repeat this, see [Development and validation](#development-and-validation).
 
 ## Enforce Kest in CI
 
@@ -151,6 +153,8 @@ kest check --require-coverage
 ```
 
 For a production enforcement setup, use protected workflow and policy files, pin the Kest binary, and use `--trusted` with approved exceptions plus `--expect-policy` to identify the expected policy. See the [complete CI integration guide](docs/ci.md), which also explains what a result is worth without branch protection.
+
+Coding agents can run the same command and read the same JSON report. [Using Kest with coding agents](docs/agents.md) has instructions to give them, and says which attempts to get around the rules Kest catches and which it does not.
 
 **Trust boundary:** Kest cannot stop someone who controls the binary, CI workflow, or approval mechanism from bypassing verification. A hash identifies evidence; it does not make an untrusted process trustworthy.
 
@@ -192,6 +196,8 @@ Kest is a developing toolchain, not a proof of program correctness.
 - [Rules and diagnostics](docs/rules.md) — mandatory checks, locked settings, and known gaps.
 - [Adopting Kest](docs/adopting.md) — baselines, reviewed exceptions, type tests, and common fixes.
 - [CI integration](docs/ci.md) — trusted policy, required checks, and enforcement boundaries.
+- [Using Kest with coding agents](docs/agents.md) — instructions, the JSON report, and what is not caught.
+- [Troubleshooting](docs/troubleshooting.md) — TypeScript 7 errors, exception codes, and runs without a verdict.
 - [Architecture](docs/architecture.md) — compiler backend, policy engine, process limits, and build integrity.
 - [Vision and roadmap](docs/roadmap.md) — where Kest is going, and what is not built yet.
 - [Report schema](schema/report.schema.json) — machine-readable verification reports.
@@ -218,7 +224,7 @@ node validation/workspaces.mjs
 node validation/licenses.mjs
 ```
 
-`validation/real-world.mjs` measures time, memory, and findings on larger projects. See the validation scripts for details.
+`validation/real-world.mjs` measures time, memory, and findings on real projects. `validation/corpora.json` lists them with their commits, and `node validation/fetch.mjs <name>` downloads one. `validation/parity.mjs` also takes the names of single projects.
 
 ## License
 

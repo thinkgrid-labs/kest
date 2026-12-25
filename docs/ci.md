@@ -26,7 +26,7 @@ permissions:
 jobs:
   strict:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@<commit>
       # The approved exceptions, from a branch that only the policy owners can push to.
@@ -35,16 +35,29 @@ jobs:
           ref: strict-policy
           path: .trusted
       - run: npm ci --ignore-scripts
+      # No release is published yet, so this builds a commit that you have chosen. It takes a few minutes. Not in the
+      # directory of the project: Cargo would read settings from it, which the pull request can change.
       - run: |
-          # Download the binary from a place the pull request cannot change, then:
-          echo "<sha256>  $RUNNER_TEMP/kest" | sha256sum --check
-          "$RUNNER_TEMP/kest" check --trusted .trusted --require-coverage --expect-policy <fingerprint>
+          rustup toolchain install 1.100.1 --profile minimal
+          cargo +1.100.1 install --locked --git https://github.com/thinkgrid-labs/kest --rev <commit> --root . kest
+        working-directory: ${{ runner.temp }}
+      - run: |
+          "$RUNNER_TEMP/bin/kest" check --trusted .trusted --require-coverage --expect-policy <fingerprint>
 ```
+
+To save the time, build the binary once, keep it where a pull request cannot change it, and compare it before each run:
+
+```bash
+echo "<sha256>  $RUNNER_TEMP/kest" | sha256sum --check
+```
+
+While a baseline is in use, add `--migration`. The check then accepts the approved baseline and nothing new.
 
 - `--trusted` fails on every exception, approved function, type test or baseline entry that is not in the approved copy, or
   that allows more than the entry there. For a project in a subdirectory, name the same subdirectory:
   `-p packages/app --trusted .trusted/packages/app`.
-- `--require-coverage` fails when a source file belongs to no checked project. This catches `exclude` and renamed files.
+- `--require-coverage` fails when a source file belongs to no checked project. This catches `exclude`, and files renamed to
+  JavaScript beside checked sources. [What it does not see](rules.md#source-that-nothing-checks).
 - `--expect-policy` fails on another policy version. `kest --version` prints the value.
 
 The `strict-policy` branch holds only the approved `strict-exceptions.json` and `strict-baseline.json`, at the same paths
@@ -111,6 +124,12 @@ write to that copy.
 | 3 | No verdict: crash, limit reached, unreadable file, file changed during the run | Fail. Never treat it as a pass |
 
 Never add `|| true` or `continue-on-error` to this step.
+
+A later step that needs a strict pass, such as a release, has to read the report, because a baseline also exits with 0:
+
+```bash
+kest check --require-coverage --format json > kest.json && jq --exit-status '.strict' kest.json
+```
 
 ## Limits
 
