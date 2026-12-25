@@ -10,8 +10,24 @@ use crate::report::{OutputState, ProjectStatus, Report, Status};
 #[must_use]
 pub fn render_human(report: &Report) -> String {
     let mut out = String::new();
+    // One missing package can break hundreds of uses, which would bury the error that says so.
+    let is_broken = report.diagnostics.iter().any(|one| one.severity == Severity::Error && one.compiler_code.is_some());
+    let mut consequences = 0_usize;
     for diagnostic in &report.diagnostics {
-        render_diagnostic(&mut out, diagnostic);
+        if is_broken && diagnostic.unresolved {
+            consequences = consequences.saturating_add(1);
+        } else {
+            render_diagnostic(&mut out, diagnostic);
+        }
+    }
+    if consequences > 0 {
+        line(
+            &mut out,
+            format_args!(
+                "note: {consequences} error(s) are not shown, because they use types that the compiler could not resolve. \
+                 Fix its errors first; `--format json` lists all."
+            ),
+        );
     }
     // Baseline entries can number thousands, so only their total is shown.
     for entry in report.accepted.iter().filter(|entry| entry.source == Source::Exception) {
@@ -175,6 +191,25 @@ mod tests {
     fn carets_sit_under_the_range() {
         let out = render("let x: any;", 7, 10);
         assert!(out.contains("1 | let x: any;\n  |        ^^^\n"), "{out}");
+    }
+
+    #[test]
+    fn unresolved_types_are_only_counted_beside_a_compiler_error() {
+        let unsafe_use = |message: &str, unresolved| Diagnostic {
+            unresolved,
+            ..Diagnostic::new(Rule::UnsafeAny, message.into(), None, None, "")
+        };
+        let render = |compiler: Option<u32>| {
+            let other = Diagnostic::new(Rule::CompilerError, "other".into(), None, compiler, "");
+            let all = vec![unsafe_use("broken", true), unsafe_use("any", false), other];
+            let backend = BackendIdentity { name: "b", version: "0", typescript_version: "0", rules: String::new() };
+            render_human(&Report::new("t", "0", backend, Status::Failed).with_results(all, Acceptances::default()))
+        };
+        let beside = render(Some(2307));
+        assert!(!beside.contains("]: broken") && beside.contains("note: 1 error(s) are not shown"), "{beside}");
+        assert!(beside.contains("]: any") && beside.contains("failed: 3 error(s)"), "{beside}");
+        let alone = render(None);
+        assert!(alone.contains("]: broken") && !alone.contains("not shown"), "{alone}");
     }
 
     #[test]

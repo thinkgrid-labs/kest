@@ -23,6 +23,9 @@ const work = join(here, "work/parity");
 const { compilerOptions: locked } = readJson(join(here, "locked.json"));
 const known = readJson(join(here, "known.json"));
 
+// As in crates/core/src/backend.rs.
+const LONGEST_MESSAGE = 4000;
+
 function readJson(path) {
   return JSON.parse(readFileSync(path, "utf8").replace(/^\s*\/\/.*$/gm, ""));
 }
@@ -59,6 +62,15 @@ function compareDiagnostics(name, config, cwd, report) {
       theirs.delete(last);
       last += `\n${line}`;
       theirs.set(last, / (TS\d+) /.exec(last)[1]);
+    }
+  }
+  // This tool cuts messages that print very large types.
+  for (const [key, code] of [...theirs]) {
+    const start = key.indexOf(` ${code} `) + code.length + 2;
+    const message = [...key.slice(start)];
+    if (message.length > LONGEST_MESSAGE) {
+      theirs.delete(key);
+      theirs.set(`${key.slice(0, start)}${message.slice(0, LONGEST_MESSAGE).join("")}...`, code);
     }
   }
   const mine = new Set();
@@ -109,10 +121,15 @@ function compareRules(name, config, cwd, report) {
   const input = Buffer.from(JSON.stringify({ version: 2, configs: [{ file_paths: files.map((file) => resolve(cwd, file)), rules }] }));
   const { stdout, status } = run(tsgolint, ["headless"], { cwd, input, encoding: "buffer" });
   if (status !== 0) throw new Error(`${name}: tsgolint ended with ${status}: ${stdout.toString().slice(0, 1000)}`);
-  // While a project has compiler errors, uses of the types they break are held back as echoes.
-  const hasErrors = report.diagnostics.some(({ compilerCode }) => compilerCode);
+  // Looser on purpose: an async callback that is one `try` with a `catch` handles its failure itself. Only its place is
+  // looked at here; crates/cli/tests/callbacks.rs has the conditions.
+  const texts = new Map();
+  const textOf = (file) => texts.get(file) ?? texts.set(file, readFileSync(resolve(cwd, file))).get(file);
+  const isLooser = (key) => {
+    const [, file, end] = /^PRM002 (.*):\d+-(\d+)$/.exec(key) ?? [];
+    return file && /^\s*(=>)?\s*\{\s*try\s*\{/.test(textOf(file).subarray(Number(end)).toString("utf8"));
+  };
   const theirs = new Set();
-  let echoes = 0;
   // Frames: length (4 bytes, little endian), kind (1 = finding), JSON.
   for (let at = 0; at < stdout.length;) {
     const length = stdout.readUInt32LE(at);
@@ -124,15 +141,12 @@ function compareRules(name, config, cwd, report) {
     if (!CODES[rule]) throw new Error(`${name}: tsgolint: ${text}`);
     // Reported where `any` is written, as ANY001.
     if (message.id === "unsafeToAnyTypeAssertion") continue;
-    if (hasErrors && /error typed|error type/.test(message.description)) echoes++;
-    else theirs.add(`${CODES[rule]} ${shown(cwd, file)}:${range.pos}-${range.end}`);
+    theirs.add(`${CODES[rule]} ${shown(cwd, file)}:${range.pos}-${range.end}`);
   }
   // Stricter on purpose: tsgolint accepts a discarded promise in `return void save()` and a base class of type `any`.
-  const texts = new Map();
   const isStricter = ({ code, message, location: { file, start } }) => {
     if (code === "ANY003") return message.endsWith("as a base class");
-    if (!texts.has(file)) texts.set(file, readFileSync(resolve(cwd, file)));
-    return code === "PRM001" && /\bvoid[\s(]*$/.test(texts.get(file).subarray(0, start.offset).toString("utf8"));
+    return code === "PRM001" && /\bvoid[\s(]*$/.test(textOf(file).subarray(0, start.offset).toString("utf8"));
   };
   const mine = new Set();
   let stricter = 0;
@@ -142,9 +156,11 @@ function compareRules(name, config, cwd, report) {
     if (!theirs.has(key) && isStricter(diagnostic)) stricter++;
     else mine.add(key);
   }
-  const notes = [[echoes, "echoes of compiler errors held back"], [stricter, "stricter on purpose"]];
+  const missing = difference(theirs, mine);
+  const unexplained = missing.filter((key) => !isLooser(key));
+  const notes = [[stricter, "stricter on purpose"], [missing.length - unexplained.length, "callbacks that handle their failure"]];
   const note = notes.filter(([count]) => count > 0).map((parts) => parts.join(" ")).join(", ");
-  settle(name, "rules", theirs.size, difference(theirs, mine), difference(mine, theirs), note);
+  settle(name, "rules", theirs.size, unexplained, difference(mine, theirs), note);
 }
 
 function listing(directory, found = new Map(), root = directory) {
@@ -237,17 +253,31 @@ function compareFixtures() {
   }
 }
 
+// Every `tsconfig.json` below `directory` but its own.
+function nestedConfigs(directory, found = [], root = true) {
+  for (const entry of readdirSync(directory, { withFileTypes: true })) {
+    const path = join(directory, entry.name);
+    if (entry.isDirectory() && !["node_modules", ".git"].includes(entry.name)) nestedConfigs(path, found, false);
+    else if (!root && entry.isFile() && entry.name === "tsconfig.json") found.push(path);
+  }
+  return found;
+}
+
 // Compares under `config`, which takes the place of the project's own `tsconfig.json` meanwhile: tsgolint uses the
-// nearest one to each file. The own one can be extended as `./tsconfig.original.json`.
+// nearest one to each file, so those further down are moved away too. The own one can be extended as
+// `./tsconfig.original.json`.
 function compareSources(name, cwd, config) {
+  const nested = nestedConfigs(cwd);
   const [used, original] = [join(cwd, "tsconfig.json"), join(cwd, "tsconfig.original.json")];
   if (existsSync(used) && !existsSync(original)) renameSync(used, original);
   writeFileSync(used, JSON.stringify(config));
+  for (const path of nested) renameSync(path, `${path}.aside`);
   try {
     const report = check("tsconfig.json", cwd);
     compareDiagnostics(name, "tsconfig.json", cwd, report);
     compareRules(name, "tsconfig.json", cwd, report);
   } finally {
+    for (const path of nested) renameSync(`${path}.aside`, path);
     rmSync(used);
     if (existsSync(original)) renameSync(original, used);
   }
@@ -350,6 +380,11 @@ const projects = {
   // Options that TypeScript 7 no longer has are replaced: they would be the only errors.
   "react-vite": ["bulletproof-react/apps/react-vite", { baseUrl: null }],
   "nextjs-app": ["bulletproof-react/apps/nextjs-app", { moduleResolution: "bundler" }],
+  "saas-starter": ["saas-starter", { baseUrl: null }],
+  "excalidraw": ["excalidraw", { baseUrl: null, checkJs: true }],
+  "nestjs-boilerplate": "nestjs-boilerplate",
+  "immich-server": "immich/server",
+  "ky": "ky",
 };
 const selected = process.argv.length > 2 ? process.argv.slice(2) : Object.keys(all);
 for (const name of selected) {

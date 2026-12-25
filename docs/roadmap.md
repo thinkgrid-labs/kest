@@ -28,7 +28,7 @@ security audit, and not a collection of style rules.
 | Milestone | Goal | Status |
 |---|---|---|
 | M1 | Mandatory type strictness, verified builds, exceptions and baselines | Done |
-| M2 | Make strictness practical in real projects, without weakening it. First step: approved promise functions | In progress |
+| M2 | Make strictness practical in real projects, without weakening it: approved promise functions, async callbacks that handle their failures, validation on real projects | In review |
 | M3 | Behavioral and runtime safety analysis | Approved, not started |
 | M4 | Security-oriented static analysis | Approved, not started |
 

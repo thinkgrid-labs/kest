@@ -14,12 +14,19 @@ const JAVASCRIPT: [(&str, &str); 4] = [(".js", ".d.ts"), (".jsx", ".d.ts"), (".m
 
 /// Absolute paths of the sources under `base` that are not in `covered`, sorted.
 ///
-/// That is every TypeScript file that is not a declaration, and JavaScript that a checked declaration vouches for:
-/// nothing compares the two. Packages, hidden directories and symbolic links are left out.
+/// That is:
+/// - every TypeScript file that is not a declaration
+/// - JavaScript that a checked declaration vouches for: nothing compares the two
+/// - JavaScript in a directory with checked sources, where a file could have been renamed to escape the check. In the
+///   directory of a package or project it is taken for a tool's configuration, such as `eslint.config.js`.
+///
+/// Packages, hidden directories and symbolic links are left out.
 ///
 /// # Errors
 /// When there are too many files to look at all of them.
 pub(crate) fn uncovered(base: &str, covered: &BTreeSet<&str>) -> Result<Vec<String>, String> {
+    let with_sources: BTreeSet<&str> =
+        covered.iter().filter_map(|path| path.rsplit_once('/')).map(|(directory, _)| directory).collect();
     let mut found = BTreeSet::new();
     let mut directories = vec![PathBuf::from(base)];
     let mut left = MAX_ENTRIES;
@@ -29,6 +36,10 @@ pub(crate) fn uncovered(base: &str, covered: &BTreeSet<&str>) -> Result<Vec<Stri
             found.insert(shown(&directory));
             continue;
         };
+        let location = shown(&directory);
+        let beside_sources = with_sources.contains(location.as_str())
+            && location != base
+            && !["package.json", "tsconfig.json"].iter().any(|name| directory.join(name).exists());
         for entry in entries.flatten() {
             left = left
                 .checked_sub(1)
@@ -41,7 +52,7 @@ pub(crate) fn uncovered(base: &str, covered: &BTreeSet<&str>) -> Result<Vec<Stri
                         directories.push(path);
                     }
                 }
-                Ok(kind) if kind.is_file() && needs_a_check(&shown(&path), covered) => {
+                Ok(kind) if kind.is_file() && needs_a_check(&shown(&path), covered, beside_sources) => {
                     found.insert(shown(&path));
                 }
                 _ => {}
@@ -56,16 +67,20 @@ pub(crate) fn uncovered(base: &str, covered: &BTreeSet<&str>) -> Result<Vec<Stri
     Ok(found.into_iter().collect())
 }
 
-fn needs_a_check(path: &str, covered: &BTreeSet<&str>) -> bool {
+fn needs_a_check(path: &str, covered: &BTreeSet<&str>, beside_sources: bool) -> bool {
     if covered.contains(path) {
         return false;
     }
     let is_declaration = [".d.ts", ".d.mts", ".d.cts"].iter().any(|extension| path.ends_with(extension));
     let is_typescript = TYPESCRIPT.iter().any(|extension| path.ends_with(extension)) && !is_declaration;
-    let is_vouched_for = JAVASCRIPT.iter().any(|(extension, declaration)| {
-        path.strip_suffix(extension).is_some_and(|stem| covered.contains(format!("{stem}{declaration}").as_str()))
+    let has = |stem: &str, extension: &str| covered.contains(format!("{stem}{extension}").as_str());
+    let is_unchecked_javascript = JAVASCRIPT.iter().any(|(extension, declaration)| {
+        path.strip_suffix(extension).is_some_and(|stem| {
+            // Next to a source of the same name it is that source's compiled form.
+            has(stem, declaration) || (beside_sources && !TYPESCRIPT.iter().any(|extension| has(stem, extension)))
+        })
     });
-    is_typescript || is_vouched_for
+    is_typescript || is_unchecked_javascript
 }
 
 fn shown(path: &Path) -> String {
@@ -79,20 +94,24 @@ mod tests {
     #[test]
     fn typescript_and_javascript_behind_a_declaration_need_a_check() {
         let covered = BTreeSet::from(["/p/a.ts", "/p/b.d.ts", "/p/c.d.mts"]);
+        // Whether it needs a check in a package's own directory, and beside sources.
         for (path, expected) in [
-            ("/p/a.ts", false),
-            ("/p/a.js", false),
-            ("/p/x.ts", true),
-            ("/p/x.tsx", true),
-            ("/p/x.mts", true),
-            ("/p/x.d.ts", false),
-            ("/p/x.js", false),
-            ("/p/b.js", true),
-            ("/p/b.jsx", true),
-            ("/p/b.mjs", false),
-            ("/p/c.mjs", true),
+            ("/p/a.ts", (false, false)),
+            ("/p/a.js", (false, false)),
+            ("/p/x.ts", (true, true)),
+            ("/p/x.tsx", (true, true)),
+            ("/p/x.mts", (true, true)),
+            ("/p/x.d.ts", (false, false)),
+            ("/p/x.js", (false, true)),
+            ("/p/x.cjs", (false, true)),
+            ("/p/x.json", (false, false)),
+            ("/p/b.js", (true, true)),
+            ("/p/b.jsx", (true, true)),
+            ("/p/b.mjs", (false, true)),
+            ("/p/c.mjs", (true, true)),
         ] {
-            assert_eq!(needs_a_check(path, &covered), expected, "{path}");
+            let actual = (needs_a_check(path, &covered, false), needs_a_check(path, &covered, true));
+            assert_eq!(actual, expected, "{path}");
         }
     }
 }

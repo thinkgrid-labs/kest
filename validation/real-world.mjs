@@ -28,6 +28,16 @@ const projects = {
   "hono": { kind: "library", path: "hono/src", base: "hono.json" },
   "typescript": { kind: "one very large project", path: "typescript/src/compiler", base: "typescript.json" },
   "typescript-eslint": { kind: "monorepo, project references", path: "typescript-eslint", references: true },
+  "saas-starter": { kind: "Next.js", path: "saas-starter", replaced: { baseUrl: null } },
+  "excalidraw": { kind: "React, Vite, pnpm monorepo", path: "excalidraw", replaced: { baseUrl: null } },
+  "express-typescript": { kind: "Express", path: "express-typescript",
+    base: "express-typescript.json", replaced: { paths: { "@/*": ["./src/*"] } } },
+  "express-realworld": { kind: "Express", path: "express-realworld", config: "tsconfig.app.json",
+    replaced: { baseUrl: null, module: "nodenext", moduleResolution: "nodenext" } },
+  "nestjs-boilerplate": { kind: "NestJS", path: "nestjs-boilerplate" },
+  "immich-server": { kind: "NestJS, pnpm monorepo", path: "immich/server" },
+  "apollo-server": { kind: "npm monorepo, project references", path: "apollo-server", references: true },
+  "ky": { kind: "library", path: "ky", replaced: { rootDir: "./source" } },
 };
 
 const run = (bin, args, cwd) => {
@@ -37,13 +47,13 @@ const run = (bin, args, cwd) => {
 };
 
 function prepare(name) {
-  const { path, replaced, base } = projects[name];
+  const { path, replaced, base, config: own = "tsconfig.json" } = projects[name];
   const cwd = join(here, "work", path);
   if (!existsSync(cwd)) throw new Error(`run \`node validation/fetch.mjs ${path.split("/")[0]}\` first`);
-  let config = "tsconfig.json";
+  let config = own;
   if (replaced || base) {
     config = "tsconfig.strict.json";
-    const extended = base ? join(here, base) : "./tsconfig.json";
+    const extended = base ? join(here, base) : `./${own}`;
     writeFileSync(join(cwd, config), JSON.stringify({ extends: extended, compilerOptions: replaced }));
   }
   rmSync(join(cwd, "strict-baseline.json"), { force: true });

@@ -104,6 +104,39 @@ fn files_cannot_be_hidden() {
     }
 }
 
+/// The compiler leaves JavaScript out unless `allowJs` is on, and says nothing about a file that is only imported for what
+/// it does, or that a framework finds by its name.
+#[test]
+fn javascript_beside_checked_sources_is_named() {
+    let check = |test: &str, index: &str, other: (&str, &str)| {
+        let directory = scratch(test, &[("src/index.ts", index), other]);
+        let (code, strict) = report(&directory, &["check", "--require-coverage"]);
+        (code, strict["uncovered"].clone())
+    };
+    let named = |path: &str| (1, serde_json::json!([path]));
+    let none = (0, serde_json::json!([]));
+    let good = "export const a = 1;\n";
+    let script = "globalThis.x = JSON.parse(\"1\");\n";
+    assert_eq!(check("js-imported", "import \"../lib/setup.js\";\n", ("lib/setup.js", script)), named("lib/setup.js"));
+    assert_eq!(check("js-beside", good, ("src/page.js", script)), named("src/page.js"));
+    assert_eq!(check("js-common", good, ("src/page.cjs", script)), named("src/page.cjs"));
+    // Compiled from the source of the same name, a tool's configuration, or nowhere near the sources.
+    assert_eq!(check("js-compiled", good, ("src/index.js", script)), none);
+    assert_eq!(check("js-config", good, ("eslint.config.js", script)), none);
+    assert_eq!(check("js-elsewhere", good, ("public/analytics.js", script)), none);
+    // Not the project's own.
+    let package = ("node_modules/lib/setup.js", script);
+    assert_eq!(check("js-installed", "import \"lib/setup.js\";\n", package), none);
+
+    // With `allowJs` it is checked like everything else.
+    let config = TSCONFIG.replacen("\"target\"", "\"allowJs\": true, \"target\"", 1);
+    let directory =
+        scratch("js-checked", &[("tsconfig.json", &config), ("src/index.ts", good), ("src/page.js", script)]);
+    let (code, found) = report(&directory, &["check", "--require-coverage"]);
+    assert_eq!((code, &found["uncovered"]), (1, &serde_json::json!([])), "{found:#}");
+    assert!(errors(&found).contains(&"ANY002"), "{found:#}");
+}
+
 /// Imported, so part of the program even though the config excludes it.
 #[test]
 fn an_excluded_file_that_is_used_is_checked() {

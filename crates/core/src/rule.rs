@@ -310,7 +310,8 @@ impl Rule {
             }
             Self::MisusedPromise => {
                 "`await` the promise before testing it. For a callback or event handler, pass a synchronous function \
-                 that handles the rejection, as in `() => { save().catch(report); }`."
+                 that handles the rejection, as in `() => { save().catch(report); }`. An `async` function is accepted \
+                 if its whole body is one `try` with a `catch` that reports the error."
             }
             Self::UnreachableCode => "Delete the code, or correct the condition or early exit before it.",
             Self::Fallthrough => {
@@ -323,7 +324,7 @@ impl Rule {
             Self::IgnoredSetting => "Remove the setting.",
             Self::UncoveredSource => {
                 "Add the file to the `include` of a checked `tsconfig.json`, reference the project it belongs to, or \
-                 delete it."
+                 delete it. JavaScript also needs `allowJs`."
             }
             Self::MalformedException => "Correct the entry as the message describes.",
             Self::ExpiredException => {

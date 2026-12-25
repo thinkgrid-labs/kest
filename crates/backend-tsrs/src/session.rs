@@ -225,20 +225,31 @@ impl TsrsSession {
         if declarations {
             self.report(&program.get_declaration_diagnostics(context, None))?;
         }
-        let has_type_errors = self.findings.iter().any(|finding| matches!(finding.kind, FindingKind::Compiler(_)));
 
         let rules = facts::type_aware_rules().map_err(BackendError::Failed)?;
         let found = Self::on_checkers(program, files, |checker, file| {
             FileFacts::new(file, &working_directory).type_aware(program, checker, &rules)
         })?;
-        // A type the compiler could not resolve behaves as `any`, and its uses are usually echoes of an error already
-        // reported. They are held back only while the project fails anyway: with no compiler error left, every one of
-        // them is reported and fails the project itself.
-        self.findings
-            .extend(found.into_iter().filter(|finding| !(has_type_errors && finding.message.contains("error typed"))));
+        self.findings.extend(found);
         // Errors found while the rules ran, such as missing global types.
         self.report(&program.get_global_diagnostics(context))?;
         Ok(())
+    }
+
+    /// JavaScript that a project file imports and the program does not contain, because the project leaves `allowJs` off.
+    /// `import "./setup.js"` says nothing about it, not even that it has no types.
+    fn unchecked_imports(&self, program: &'static Program, files: &[P<SourceFile>]) -> BTreeSet<String> {
+        let imports = files.iter().filter_map(|file| program.get_resolved_modules().get(file.path())).flatten();
+        imports
+            .map(|(_, module)| module.resolved_file_name)
+            .filter(|name| {
+                is_javascript(name)
+                    && !is_installed_name(program, name)
+                    && !self.overlay.contains(name)
+                    && program.get_source_file(name).is_none()
+            })
+            .map(str::to_owned)
+            .collect()
     }
 
     /// Reports each project file that imports an approved type test: such a file is allowed errors because nothing
@@ -352,6 +363,7 @@ impl TsrsSession {
             .iter()
             .filter(|&&file| is_installed(program, file) && is_typescript_source(file))
             .map(|file| file.file_name().to_owned())
+            .chain(self.unchecked_imports(program, &files))
             .collect();
 
         // Before anything asks for diagnostics: this also removes the directives the compiler would honor.
@@ -390,12 +402,19 @@ impl TsrsSession {
 /// Whether a file belongs to an installed package. A package of the same repository that is only linked into
 /// `node_modules` does not: its sources are the project's own, whatever path they were found under.
 pub(crate) fn is_installed(program: &'static Program, file: P<SourceFile>) -> bool {
-    let name = file.file_name();
+    is_installed_name(program, file.file_name())
+}
+
+fn is_installed_name(program: &'static Program, name: &str) -> bool {
     if program.options().preserve_symlinks.is_true() {
         osvfs::fs().realpath(name).contains("/node_modules/")
     } else {
         name.contains("/node_modules/")
     }
+}
+
+fn is_javascript(name: &str) -> bool {
+    [".js", ".jsx", ".mjs", ".cjs"].iter().any(|extension| name.ends_with(extension))
 }
 
 fn is_typescript_source(file: P<SourceFile>) -> bool {

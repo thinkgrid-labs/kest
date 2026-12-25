@@ -186,6 +186,63 @@ fn a_baseline_does_not_cover_errors_the_project_already_had() {
     assert!(!directory.join("dist").exists());
 }
 
+/// A library whose types use a package that is not installed. The compiler does not mention it with `skipLibCheck`.
+const UNRESOLVED: (&str, &str) = (
+    "node_modules/lib/index.d.ts",
+    "import type { Missing } from \"not-installed\";\nexport declare const thing: Missing;\n",
+);
+const LIB: (&str, &str) =
+    ("node_modules/lib/package.json", r#"{ "name": "lib", "version": "1.0.0", "types": "index.d.ts" }"#);
+
+/// A type that cannot be resolved behaves as `any`. Beside a compiler error that stands its uses are not listed, but an
+/// accepted compiler error must not let them through.
+#[test]
+fn an_accepted_compiler_error_hides_nothing() {
+    let config = TSCONFIG.replacen("\"target\"", "\"strict\": false, \"skipLibCheck\": true, \"target\"", 1);
+    // New to the project: only the locked settings make it an error.
+    let old = "export const f = (names: string[]): string => names[0];\n";
+    let new = "import { thing } from \"lib\";\nexport const n: number = thing;\n";
+    let directory = scratch("baseline-unresolved", &[("tsconfig.json", &config), ("src/old.ts", old), LIB, UNRESOLVED]);
+    let date = soon();
+    let create: Vec<&str> = BASELINE.iter().map(|&arg| if arg == "DATE" { &date } else { arg }).collect();
+    assert_eq!(report(&directory, &create).0, 0);
+    assert_eq!(report(&directory, &["check", "--migration"]).0, 0);
+
+    write(&directory, "src/new.ts", new);
+    let (code, found) = report(&directory, &["build", "--migration"]);
+    assert_eq!((code, errors(&found)), (1, vec!["ANY003"]), "{found:#}");
+    assert!(!directory.join("dist").exists());
+    // After a warning about `strict`.
+    assert_eq!(found["diagnostics"][1]["unresolved"], true);
+    // Without the baseline the compiler error stands as well, and the text names only what has to be fixed first.
+    assert_eq!(errors(&report(&directory, &["check"]).1), ["ANY003", "TSC001"]);
+    let text = String::from_utf8(run(&directory, &["check"]).stdout).unwrap();
+    assert!(text.contains("1 error(s) are not shown") && !text.contains("ANY003"), "{text}");
+
+    // A new baseline records both, so that fixing one does not bring up the other unannounced.
+    fs::remove_file(directory.join("strict-baseline.json")).unwrap();
+    assert_eq!(report(&directory, &create).1["summary"]["baselined"], 2);
+    assert_eq!(report(&directory, &["check", "--migration"]).0, 0);
+}
+
+/// The errors that a type test expects are no excuse either.
+#[test]
+fn an_expected_compiler_error_hides_nothing() {
+    let config =
+        TSCONFIG.replacen("\"outDir\": \"dist\", \"declaration\": true", "\"skipLibCheck\": true, \"noEmit\": true", 1);
+    let test = "// @ts-expect-error TS2322: not a number\nexport const a: number = \"1\";\n";
+    let given = [("tsconfig.json", config.as_str()), ("src/a.test-d.ts", test), LIB, UNRESOLVED];
+    let directory = scratch("type-test-unresolved", &given);
+    let approval = json!({ "version": 1, "typeTests": [{ "file": "src/a.test-d.ts",
+        "reason": "wrong values must be rejected", "owner": "platform team", "expires": soon() }] });
+    write(&directory, FILE, &approval.to_string());
+    let (code, passed) = report(&directory, &["check"]);
+    assert_eq!((code, &passed["strict"]), (0, &json!(true)), "{passed:#}");
+    write(&directory, "src/index.ts", "import { thing } from \"lib\";\nexport const n: number = thing;\n");
+    let (code, found) = report(&directory, &["check"]);
+    assert_eq!((code, errors(&found)), (1, vec!["ANY003"]), "{found:#}");
+}
+
 #[test]
 fn a_baseline_is_not_written_for_a_project_that_cannot_be_checked() {
     let directory = scratch("baseline-incomplete", &[("src/index.ts", "export const a = ;\n")]);

@@ -119,8 +119,9 @@ pub struct Coverage {
     pub completed: BTreeSet<Check>,
     /// Absolute paths of the sources that belong to the project, not to a dependency or the standard library.
     pub project_files: Vec<String>,
-    /// Absolute paths of TypeScript sources taken from installed packages. They are not checked, and packages normally
-    /// ship compiled code, so source there may be the project's own, moved out of sight.
+    /// Absolute paths of sources that the project uses and nothing checks: JavaScript that it imports although the
+    /// compiler leaves JavaScript out, and TypeScript in installed packages. Packages normally ship compiled code, so
+    /// source there may be the project's own, moved out of sight.
     pub foreign_sources: Vec<String>,
     /// Whether findings were dropped because there were more than [`MAX_FINDINGS`].
     pub truncated: bool,
@@ -141,6 +142,10 @@ pub struct Finding {
     /// promise comes from anywhere else, or if it is not certain what made it or what the function was called with.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub promises_from: Vec<LibraryFunction>,
+    /// Whether this is about a type that the compiler could not resolve. Such a type behaves as `any`, and is usually
+    /// the consequence of a compiler error elsewhere.
+    #[serde(default)]
+    pub unresolved: bool,
 }
 
 /// A function that an installed package declares, and how it was called.
@@ -166,13 +171,14 @@ impl Finding {
             message: bounded(message.into()),
             context: String::new(),
             promises_from: Vec::new(),
+            unresolved: false,
         }
     }
 
     /// A finding at a place in the source.
     #[must_use]
     pub fn at(kind: FindingKind, message: impl Into<String>, location: Location, context: String) -> Self {
-        Self { location: Some(location), kind, message: bounded(message.into()), context, promises_from: Vec::new() }
+        Self { location: Some(location), context, ..Self::project(kind, message) }
     }
 }
 

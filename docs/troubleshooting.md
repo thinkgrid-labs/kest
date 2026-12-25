@@ -1,0 +1,53 @@
+# Troubleshooting
+
+`kest explain <code>` describes any code in a report, also TypeScript's own.
+
+## Before the first baseline
+
+A baseline does not cover errors that your project already had. These are the usual ones after a change to TypeScript 7:
+
+| Error | Reason | What to do |
+|---|---|---|
+| TS5102, TS5108 about `baseUrl`, `moduleResolution` or `target` | TypeScript 7 removed the setting | Use `"moduleResolution": "bundler"` or `"nodenext"`. Write `paths` relative to the config, as in `"@/*": ["./src/*"]` |
+| TS5011 about `rootDir` | TypeScript 7 no longer guesses it | Set `rootDir`, for example to `"./src"` |
+| TS2882 `Cannot find module or type declarations for side-effect import` | Nothing describes the imported file | For stylesheets, add a `.d.ts` file with `declare module "*.css";` |
+| TS2307 `Cannot find module` | Packages are not installed, or a generated file is missing | Run your package manager and the step that generates it, such as `prisma generate` or `next typegen` |
+| TS2307 for a package of the same repository | Its declarations are not built | Build it first, or make it a [project reference](https://www.typescriptlang.org/docs/handbook/project-references.html). Kest checks references itself |
+
+If a config extends another one that has a removed setting, `null` takes it out: `"baseUrl": null`.
+
+## Reports
+
+**Hundreds of ANY003 and a few compiler errors.** Fix the compiler errors. A type that cannot be resolved behaves as `any`
+everywhere it is used.
+
+**`tsc` accepts what Kest reports as TSC001 or NUL001.** Kest always checks with `strict`, `noImplicitReturns`,
+`noFallthroughCasesInSwitch` and `noUncheckedIndexedAccess`. Set them in your `tsconfig.json`, and your editor shows the
+same.
+
+**A setting is ignored (CFG001).** It would weaken a rule. Remove it.
+
+**COV001 for a file I do not want to check.** Delete it, move it out of the project, or accept it in
+`strict-exceptions.json`. See [what is looked at](rules.md#source-that-nothing-checks).
+
+**An approved function is still reported.** See [When a call is still reported](adopting.md#when-a-call-is-still-reported).
+
+## Exceptions and baselines
+
+| Code | Usual reason |
+|---|---|
+| EXC001 | A field is missing or too short, the path is absolute, or the date is more than a year away |
+| EXC002 | The date has passed. Fix the violation, or ask the owner for a new date |
+| EXC003 | The violation is fixed or its line was edited. Delete the entry; for a baseline run `kest baseline --shrink` |
+| EXC004 | The approved copy does not have the entry. An owner has to add it there |
+
+## No verdict (exit code 3)
+
+| Message | What to do |
+|---|---|
+| Time limit | Raise `--timeout`, in seconds. The default is 600 |
+| Memory limit | Raise `--memory`, in MiB for each project. The default is 4096. Splitting a project with references lowers it |
+| The built-in policy is not the expected one | Kest was updated. Compare the versions, then update `--expect-policy` |
+| A file changed during the run | Something writes to the project, such as a watcher or a formatter. Run again |
+
+Exit code 3 is never a pass. If the compiler crashes, please open an issue with the message.
