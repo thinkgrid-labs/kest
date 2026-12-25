@@ -31,26 +31,33 @@ Fix those first.
 
 ### Async callbacks
 
-PRM002 reports an `async` function where nobody waits for it, because its failure would be lost. It accepts one that
-handles every failure itself:
+PRM002 reports an `async` function where nobody waits for it, because its failure would be lost. That includes one whose
+body is a `try` with a `catch`:
 
 ```ts
 router.get("/articles", async (request, response, next) => {
   try {
     response.json(await load(request.query));
   } catch (error) {
-    next(error);
+    next(error); // If this fails, nothing catches it, and Node.js ends the process.
   }
 });
 ```
 
-- The whole body is one `try` with a `catch` that is not empty. Nothing comes before or after it.
-- The parameters are plain names, without default values or patterns.
-- `catch` and `finally` contain no `throw` and no `await`.
-- Nothing that could be a promise is returned without `await`.
+Any call in `catch` or `finally` can fail, and so can reading a property that has a getter. Kest does not look into them,
+so it does not assume that they are safe. Pass a function that is not `async`, and attach the handler to the promise:
 
-The function is written where it is passed. A name, as in `router.get("/", list)`, is not followed. Like
-`load().catch(next)`, this trusts that `next` itself does not fail.
+```ts
+async function list(request: Request, response: Response): Promise<void> {
+  response.json(await load(request.query));
+}
+router.get("/articles", (request, response, next) => {
+  list(request, response).catch(next);
+});
+```
+
+Here the line that handles the failure is in plain sight. Kest still trusts the handler itself: if `next` fails, that
+failure is lost as well.
 
 ## Project
 
@@ -95,7 +102,11 @@ The tool does not make TypeScript sound. It believes what code declares about it
 - Overloads: the listed signatures are not compared closely with the function behind them
 
 Promises that are stored and never looked at again are not reported, and neither is a failure that is caught and dropped,
-as in `load().catch(() => {})`.
+as in `load().catch(() => {})`, or a handler that fails itself, as in `load().catch(() => { throw new Error(); })`.
+
+An `async` callback that an arrow function returns is missed if it is the whole body, as in
+`const make: () => () => void = () => async () => { ... }`, or if the return type is in parentheses, as in
+`(): (() => void) => { return async () => { ... }; }`.
 
 A call of an [approved function](adopting.md#4-name-functions-that-handle-their-own-failures) can still lose a failure if:
 

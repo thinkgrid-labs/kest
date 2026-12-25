@@ -172,11 +172,7 @@ React ignores the promise a handler returns, so an error in it is lost.
 <button onClick={() => { save().catch(showError); }}>Save</button>
 ```
 
-An `async` handler is accepted if it [handles every failure itself](rules.md#async-callbacks):
-
-```tsx
-<button onClick={async () => { try { await save(); } catch (error) { showError(error); } }}>Save</button>
-```
+A `try` with a `catch` inside an `async` handler [is not enough](rules.md#async-callbacks), because `catch` can fail too.
 
 If many handlers look alike, write the wrapper once:
 
@@ -194,8 +190,23 @@ export const handled =
 
 ### Express
 
-Express 4 ignores the promise of a handler. Put the whole body in `try` and pass the error to `next`, as in the
-[example](rules.md#async-callbacks). Express 5 waits for the promise, and its types say so, so nothing is reported there.
+Express 4 ignores the promise of a handler, so every `async` handler is reported, also one that calls `next` in a `catch`.
+Attach `next` to the promise, as in the [example](rules.md#async-callbacks), or use one wrapper for all routes:
+
+```ts
+const handled =
+  (run: (request: Request, response: Response) => Promise<void>): RequestHandler =>
+  (request, response, next) => {
+    run(request, response).catch(next);
+  };
+
+router.get("/articles", handled(async (request, response) => {
+  response.json(await load(request.query));
+}));
+```
+
+Express 5 waits for the promise, and its types say so, so nothing is reported there. For existing handlers, use the
+baseline.
 
 ### NestJS
 

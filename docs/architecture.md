@@ -71,10 +71,10 @@ made in tsgolint are not in tsrs 7.1.0. [gaps.rs](../crates/backend-tsrs/src/gap
 code through in practice. The rest are listed in [rules.md](rules.md#known-gaps).
 
 [parity.mjs](../validation/parity.mjs) compares this tool with Microsoft's `tsc` and with tsgolint. Each known difference
-is recorded in [known.json](../validation/known.json) by file and position. Two kinds are deliberate and only counted:
-discarded promises that tsgolint accepts, and async callbacks that
-[handle every failure](rules.md#async-callbacks), which it reports. Any other difference fails. Run it before and
-after changing the tsrs version, and delete the entries it reports as gone.
+is recorded in [known.json](../validation/known.json) by file and position. Where Kest is stricter on purpose, the
+difference is only counted: discarded promises and base classes of type `any`, which tsgolint accepts. Nothing that
+tsgolint reports may be missing without an entry. Any other difference fails. Run it before and after changing the tsrs
+version, and delete the entries it reports as gone.
 
 ## Not supported
 
