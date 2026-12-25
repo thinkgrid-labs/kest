@@ -217,6 +217,11 @@ impl FileFacts<'_> {
         let mut escapes = Vec::new();
         for config in configured {
             let mut rule = tsrs_lint::registry::create_rule(config)?;
+            let kind = rule_kind(&config.name);
+            // Each rule goes through the whole file. This one has nothing to find in most of them.
+            if kind == Some(FindingKind::EscapingPromise) && !behavior::may_escape(self.file.text()) {
+                continue;
+            }
             let mut context = RuleContext {
                 source_file: self.file,
                 program,
@@ -229,7 +234,6 @@ impl FileFacts<'_> {
             visit_lint_nodes(self.file, &mut |listener, node| {
                 let before = context.diagnostics.len();
                 gaps::visit(&config.name, &mut *rule, listener, node, &mut context);
-                let kind = rule_kind(&config.name);
                 if !matches!(
                     kind,
                     Some(FindingKind::UnhandledPromise | FindingKind::MisusedPromise | FindingKind::EscapingPromise)
@@ -292,14 +296,40 @@ impl FileFacts<'_> {
             options: LintOptions::default(),
             diagnostics: &mut Vec::new(),
         };
-        for callback in callbacks {
+        self.callbacks(&callbacks, &mut packages, &mut context, &mut findings);
+        let unfinished = self.stored_promises(&stored, &mut packages, &mut context, &mut findings);
+        for finding in &mut findings {
+            finding.unresolved = is_about_unresolved(&finding.message);
+        }
+        Ok(Examined { findings, unfinished })
+    }
+
+    /// Findings for returned callbacks.
+    fn callbacks(
+        &self,
+        callbacks: &[P<Node>],
+        packages: &mut Packages,
+        context: &mut RuleContext<'_>,
+        findings: &mut Vec<Finding>,
+    ) {
+        for &callback in callbacks {
             let range = gaps::callback_range(self.file, callback);
             let location = self.at(Some(range.pos), Some(range.end));
             let finding = self.finding(FindingKind::MisusedPromise, gaps::RETURNED_CALLBACK, location);
-            let promises_from = packages.origin_of_callback(callback, &mut context);
+            let promises_from = packages.origin_of_callback(callback, context);
             findings.push(Finding { promises_from, ..finding });
         }
-        let walked = behavior::examine(&stored, &mut packages, &mut context);
+    }
+
+    /// Findings for promises in variables. Returns the functions whose analysis ran out of its budget.
+    fn stored_promises(
+        &self,
+        stored: &[P<Node>],
+        packages: &mut Packages,
+        context: &mut RuleContext<'_>,
+        findings: &mut Vec<Finding>,
+    ) -> Vec<String> {
+        let walked = behavior::examine(stored, packages, context);
         findings.extend(walked.losses.into_iter().map(|loss| {
             let range = trim_node_range(self.file, loss.place);
             let location = self.at(Some(range.pos), Some(range.end));
@@ -307,11 +337,7 @@ impl FileFacts<'_> {
             let finding = self.finding(FindingKind::UnguardedPromise, loss.message, location).with_related(related);
             Finding { promises_from: loss.promises_from, ..finding }
         }));
-        for finding in &mut findings {
-            finding.unresolved = is_about_unresolved(&finding.message);
-        }
-        let unfinished = walked.unfinished.into_iter().map(|function| self.too_large(function)).collect();
-        Ok(Examined { findings, unfinished })
+        walked.unfinished.into_iter().map(|function| self.too_large(function)).collect()
     }
 
     /// The finding for a promise returned past the error handling around it. The rule also has advice on style, which
