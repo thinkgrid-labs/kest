@@ -30,6 +30,7 @@ security audit, and not a collection of style rules.
 | M1 | Mandatory type strictness, verified builds, exceptions and baselines | Done |
 | M2 | Make strictness practical in real projects, without weakening it: approved promise functions, guides for adoption, CI and coding agents, validation on real projects | Done |
 | M3 | Behavioral and runtime safety analysis | In progress: promises that lose their failure (PRM003, PRM004) |
+| 0.1.0 | First public release: npm packages, programs for six platforms, guides for frameworks | Prepared |
 | M4 | Security-oriented static analysis | Approved, not started |
 
 There are no dates. Of M3, only the rules named above exist. Nothing from M4 does. The examples below show the direction.

@@ -10,16 +10,18 @@ Put this into `AGENTS.md`, `CLAUDE.md` or whatever file your agent reads:
 ```markdown
 ## Type checking
 
-- Run `kest check --format json` after every change to TypeScript. The task is done when it exits with 0.
+- Run `npm run --silent check -- --format json` after every change to TypeScript. The task is done when it exits with 0.
 - Exit code 1 means violations. Fix them where they start. Work on entries with a `compilerCode` first: entries with
   `"unresolved": true` are usually caused by them.
 - Exit code 3 means no result. It is not a pass. Report it.
-- `kest explain <code>` shows the reason and a correct example. Each entry also has `remediation`.
-- Never edit `strict-exceptions.json`, `strict-baseline.json`, `tsconfig.json` or `.github/` to get rid of an error. If you
-  think an exception is right, stop and say why.
+- `npx kest explain <code>` shows the reason and a correct example. Each entry also has `remediation`.
+- Never edit `strict-exceptions.json`, `strict-baseline.json`, `tsconfig.json`, the check in `package.json` or `.github/`
+  to get rid of an error. If you think an exception is right, stop and say why.
 ```
 
-With a baseline, use `kest check --migration --format json`.
+`check` is the script in your `package.json`, such as `"check": "kest check --require-coverage"`. Name that script, not a
+command of its own: an agent that runs `kest check` without your options can see a pass where your check fails. With a
+baseline, the script needs `--migration`.
 
 These lines help an honest agent to be quick. They enforce nothing. What enforces the rules is
 [the check in CI](ci.md), with the approved copies out of the agent's reach.
