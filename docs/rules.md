@@ -164,6 +164,9 @@ The tool does not make TypeScript sound. It believes what code declares about it
 A failure that is caught and dropped is not reported, as in `load().catch(() => {})`. Neither is a handler that fails
 itself in a statement, as in `load().catch(() => { throw new Error(); });`.
 
+PRM002 does not look at each side of a condition: `const run: () => void = isReady ? async () => { ... } : () => {}` is
+missed.
+
 PRM003 is about variables of one function. It says nothing about a promise
 
 - in a property, a class field, a variable outside of the function, or one that an inner function uses
