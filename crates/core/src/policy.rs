@@ -5,11 +5,11 @@ use std::collections::BTreeSet;
 use crate::backend::{Analysis, BackendError, BackendIdentity, Check, Coverage, Finding, FindingKind};
 use crate::diagnostic::{Diagnostic, Severity};
 use crate::digest::sha256_list;
-use crate::exceptions::{Accepted, Ledger};
+use crate::exceptions::{Acceptances, Ledger};
 use crate::rule::Rule;
 
 /// Version of the rule set, in every machine-readable report. Raise it when a rule or locked flag changes.
-pub const VERSION: &str = "0.2";
+pub const VERSION: &str = "0.3";
 
 /// A compiler flag the policy controls.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -133,7 +133,7 @@ pub struct Conclusion {
     /// Errors and warnings that stand.
     pub diagnostics: Vec<Diagnostic>,
     /// Every exception and baseline entry, with what it accepted.
-    pub accepted: Vec<Accepted>,
+    pub accepted: Acceptances,
     /// Whether every check ran on every project and nothing found was dropped. If not, more violations can exist.
     pub complete: bool,
     /// Present only when everything passed.
@@ -163,7 +163,7 @@ pub fn conclude(
     let truncated = projects.iter().any(|project| project.analysis.coverage.truncated);
     let all_checked = complete && !truncated && projects.iter().all(checked);
     if all_checked {
-        standing.extend(accepted.iter().filter_map(Accepted::unused));
+        standing.extend(accepted.unused());
     }
     standing.sort_by(|a, b| a.sort_key().cmp(&b.sort_key()));
     standing.dedup();
@@ -207,7 +207,21 @@ fn require_complete(coverage: &Coverage) -> Result<(), BackendError> {
 pub fn diagnose_all<'a>(findings: impl IntoIterator<Item = &'a Finding>) -> Vec<Diagnostic> {
     let mut diagnostics: Vec<Diagnostic> = findings.into_iter().map(diagnose).collect();
     diagnostics.sort_by(|a, b| a.sort_key().cmp(&b.sort_key()));
-    diagnostics.dedup();
+    // One place can be reported by two rules, or in two projects that see different versions of a package. All of what
+    // was seen counts, and a promise of unknown origin stays one.
+    diagnostics.dedup_by(|next, kept| {
+        let same = next.sort_key() == kept.sort_key() && next.compiler_code == kept.compiler_code;
+        if same && next.promises_from != kept.promises_from {
+            if next.promises_from.is_empty() || kept.promises_from.is_empty() {
+                kept.promises_from.clear();
+            } else {
+                kept.promises_from.append(&mut next.promises_from);
+                kept.promises_from.sort();
+                kept.promises_from.dedup();
+            }
+        }
+        same
+    });
     diagnostics
 }
 
@@ -228,7 +242,9 @@ fn diagnose(finding: &Finding) -> Diagnostic {
         FindingKind::TypeTest => (Rule::TypeTest, None),
         FindingKind::Compiler(code) => (compiler_rule(code), Some(code)),
     };
-    Diagnostic::new(rule, finding.message.clone(), finding.location.clone(), compiler_code, &finding.context)
+    let diagnostic =
+        Diagnostic::new(rule, finding.message.clone(), finding.location.clone(), compiler_code, &finding.context);
+    Diagnostic { promises_from: finding.promises_from.clone(), ..diagnostic }
 }
 
 /// The rule a TypeScript error code belongs to. TypeScript keeps its codes stable across releases.
@@ -247,6 +263,8 @@ pub fn compiler_rule(code: u32) -> Rule {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::backend::LibraryFunction;
+    use crate::diagnostic::LineIndex;
 
     fn analysis(kinds: &[FindingKind]) -> Analysis {
         let findings = kinds.iter().map(|&kind| Finding::project(kind, "m")).collect();
@@ -316,6 +334,33 @@ mod tests {
         assert!(approved(&[good.clone(), ProjectResult { passed: false, ..good.clone() }], vec![], true).is_err());
         for analysis in incomplete() {
             assert!(approved(&[good.clone(), ProjectResult { analysis, passed: true }], vec![], true).is_err());
+        }
+    }
+
+    #[test]
+    fn a_promise_seen_twice_keeps_everything_that_was_seen() {
+        let function = |name: &str, version: &str| LibraryFunction {
+            package: "lib".into(),
+            version: version.into(),
+            function: name.into(),
+            options: vec![],
+        };
+        let place = LineIndex::new("f()").location("a.ts", 0, 3);
+        let seen = |from: &[&LibraryFunction]| {
+            let finding = Finding::at(FindingKind::UnhandledPromise, "m", place.clone(), String::new());
+            Finding { promises_from: from.iter().copied().cloned().collect(), ..finding }
+        };
+        let (one, two) = (function("f", "1.0.0"), function("f", "2.0.0"));
+        for (findings, expected) in [
+            ([seen(&[&one]), seen(&[&one])], vec![one.clone()]),
+            // In two projects with different versions: both have to be approved.
+            ([seen(&[&two]), seen(&[&one])], vec![one.clone(), two.clone()]),
+            // One of them is about more than the known function.
+            ([seen(&[&one]), seen(&[])], vec![]),
+            ([seen(&[]), seen(&[&one])], vec![]),
+        ] {
+            let diagnostics = diagnose_all(&findings);
+            assert!(matches!(&diagnostics[..], [only] if only.promises_from == expected), "{diagnostics:?}");
         }
     }
 

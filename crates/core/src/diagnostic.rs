@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::backend::LibraryFunction;
 use crate::digest::{sha256, sha256_list};
 use crate::rule::{Acceptance, Rule};
 
@@ -69,6 +70,9 @@ pub struct Diagnostic {
     /// Identifies the violation within its file for exceptions and baselines: it depends on the rule, the compiler
     /// code and the text of the line, not on the line number.
     pub fingerprint: String,
+    /// For a promise nobody waits for: the functions of installed packages that return the promises, as the exceptions
+    /// file names them. Empty if even one promise comes from anywhere else.
+    pub promises_from: Vec<LibraryFunction>,
 }
 
 impl Diagnostic {
@@ -95,6 +99,7 @@ impl Diagnostic {
             remediation: rule.remediation(),
             compiler_code,
             fingerprint,
+            promises_from: Vec::new(),
         }
     }
 

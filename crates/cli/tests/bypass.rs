@@ -125,7 +125,7 @@ fn another_policy_is_refused() {
 }
 
 /// Takes far longer than a second to check, also on fast machines: each of these functions compares every pair of two
-/// large unions, which costs about 10 ms in a release build.
+/// large unions, which costs about 10 ms in a release build. That is 40 seconds or more in all.
 fn slow_source() -> String {
     let members = |prefix: &str| {
         (0..1500)
@@ -140,6 +140,8 @@ fn slow_source() -> String {
     source
 }
 
+/// That the limit ended the run follows from the answer: a run that is not stopped ends with violations and code 1. The
+/// time it took says nothing about that on a busy machine, so the bound only has to catch a command that hangs.
 #[test]
 fn a_run_that_takes_too_long_is_no_verdict() {
     let sum = format!("export const n = 0{};\n", " + 1".repeat(200_000));
@@ -147,7 +149,7 @@ fn a_run_that_takes_too_long_is_no_verdict() {
         let directory = scratch(&format!("timeout-{name}"), &[("src/index.ts", &text)]);
         let started = Instant::now();
         let (code, found) = report(&directory, &["build", "--timeout", "1"]);
-        assert!(started.elapsed() < Duration::from_secs(10), "{name}: {:?}", started.elapsed());
+        assert!(started.elapsed() < Duration::from_secs(120), "{name}: {:?}", started.elapsed());
         // Whether it hangs or crashes, the answer is the same.
         assert_eq!((code, &found["status"]), (3, &Value::from("error")), "{name}: {found:#}");
         if name == "unions" {

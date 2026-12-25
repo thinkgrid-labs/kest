@@ -9,6 +9,7 @@
 # Rules, policy, trusted exceptions, and what we make up for in tsrs.
 /crates/core/src/                        @akosidencio
 /crates/backend-tsrs/src/gaps.rs         @akosidencio
+/crates/backend-tsrs/src/promises.rs     @akosidencio
 /fixtures/                               @akosidencio
 /schema/                                 @akosidencio
 

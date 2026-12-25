@@ -7,7 +7,7 @@ use std::process::ExitCode;
 
 use kest_backend_tsrs::TsrsBackend;
 use kest_core::exceptions::{
-    self, Accepted, BASELINE_FILE, EXCEPTIONS_FILE, Ledger, Loaded, Source, Terms, absolute, unauthorized,
+    self, Acceptances, Accepted, BASELINE_FILE, EXCEPTIONS_FILE, Ledger, Loaded, Source, Terms, absolute, unauthorized,
 };
 use kest_core::policy::{self, Conclusion, ProjectResult};
 use kest_core::{
@@ -198,7 +198,7 @@ impl<'a> Run<'a> {
 
     fn verify(&self, engine: &mut dyn Engine) -> Result<(Report, u8), Stop> {
         let build = matches!(self.command, Command::Build);
-        let mut ledger = Ledger::new(&self.working_directory, self.files.loaded.allowances.clone());
+        let mut ledger = Ledger::new(&self.working_directory, &self.files.loaded);
         let creates_baseline = matches!(self.command, Command::Baseline(Baseline::Create(_)));
         let target = Target {
             working_directory: self.working_directory.clone(),
@@ -267,6 +267,7 @@ impl<'a> Run<'a> {
         policy.exceptions.clone_from(&self.files.exceptions);
         policy.baseline.clone_from(&self.files.baseline);
         policy.full_coverage_required = self.options.require_coverage;
+        policy.trusted = self.options.trusted.is_some();
         policy.effective_fingerprint = sha256_list([
             policy.fingerprint.as_str(),
             policy.exceptions.as_deref().unwrap_or_default(),
@@ -383,17 +384,18 @@ impl<'a> Run<'a> {
                     Stop::Usage(format!("there is no usable `{BASELINE_FILE}` beside the project configuration"))
                 })?;
                 let leftover: Vec<Diagnostic> = accepted
+                    .entries
                     .iter()
                     .filter(|entry| entry.source == Source::Baseline)
                     .filter_map(Accepted::unused)
                     .collect();
                 let rest = diagnostics.into_iter().filter(|one| !leftover.contains(one)).collect();
-                (exceptions::Baseline::shrunk(terms, &accepted), rest)
+                (exceptions::Baseline::shrunk(terms, &accepted.entries), rest)
             }
         };
         let text = baseline.to_json().map_err(|error| Stop::NoVerdict(format!("cannot write a baseline: {error}")))?;
         commit::replace(&path, text.as_bytes()).map_err(Stop::NoVerdict)?;
-        let mut report = report.with_results(rest, Vec::new());
+        let mut report = report.with_results(rest, Acceptances::default());
         report.summary.baselined = baseline.total();
         report.output.written = vec![shown(&path.to_string_lossy(), &self.working_directory)];
         if report.summary.errors == 0 {

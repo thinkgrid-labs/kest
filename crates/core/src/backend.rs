@@ -137,19 +137,42 @@ pub struct Finding {
     pub message: String,
     /// Digest of the source line, from [`crate::LineIndex::context`]; empty when there is none.
     pub context: String,
+    /// For a promise nobody waits for: the functions of installed packages that return the promises. Empty if even one
+    /// promise comes from anywhere else, or if it is not certain what made it or what the function was called with.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub promises_from: Vec<LibraryFunction>,
+}
+
+/// A function that an installed package declares, and how it was called.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct LibraryFunction {
+    /// Name of the package.
+    pub package: String,
+    /// The installed version.
+    pub version: String,
+    /// Name of the function, behind the names of what declares it, as in `QueryClient.refetchQueries`.
+    pub function: String,
+    /// The options that the call sets, such as `replace` in `navigate("/", { replace: true })`, in alphabetical order.
+    pub options: Vec<String>,
 }
 
 impl Finding {
     /// A finding about the project as a whole.
     #[must_use]
     pub fn project(kind: FindingKind, message: impl Into<String>) -> Self {
-        Self { location: None, kind, message: bounded(message.into()), context: String::new() }
+        Self {
+            location: None,
+            kind,
+            message: bounded(message.into()),
+            context: String::new(),
+            promises_from: Vec::new(),
+        }
     }
 
     /// A finding at a place in the source.
     #[must_use]
     pub fn at(kind: FindingKind, message: impl Into<String>, location: Location, context: String) -> Self {
-        Self { location: Some(location), kind, message: bounded(message.into()), context }
+        Self { location: Some(location), kind, message: bounded(message.into()), context, promises_from: Vec::new() }
     }
 }
 

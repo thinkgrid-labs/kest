@@ -28,7 +28,9 @@ Kest makes a different trade-off: **code must meet an explicit compile-time poli
 
 ### The goal
 
-Make generated and human-written software subject to the same deterministic quality gate. Developers and AI agents should get actionable feedback that explains what failed, why it failed, and how to fix it rather than how to silence it.
+Detect JavaScript and TypeScript that is demonstrably dangerous, beyond ordinary type correctness, and keep it out of the build. Generated and human-written software pass the same deterministic quality gate. Developers and AI agents should get actionable feedback that explains what failed, why it failed, and how to fix it rather than how to silence it.
+
+Today Kest enforces type strictness and correct use of promises. Analysis of runtime behavior and of security problems is planned and not built yet; see [Vision and roadmap](docs/roadmap.md).
 
 Kest's engineering principles are **Knowledge, Enforcement, Strictness, and Trust**:
 
@@ -136,7 +138,9 @@ kest check --migration
 
 The date above is an example; set an appropriate future expiry for your project. The baseline prevents new violations while the team pays down existing ones. Expired or unused entries are rejected. An explicit migration result is not the same as a strict pass.
 
-Read [Adopting Kest on existing code](docs/adopting.md) for the baseline lifecycle, reviewed exceptions, and type-test support.
+Some library functions handle the failure of their own promises, such as React Query's `invalidateQueries`. An owner can approve them by package, version, function, and options. Calls that Kest cannot follow are still reported.
+
+Read [Adopting Kest on existing code](docs/adopting.md) for the baseline lifecycle, reviewed exceptions, approved promise functions, and type-test support.
 
 ## Enforce Kest in CI
 
@@ -146,7 +150,7 @@ Kest is especially useful when human developers and AI coding agents share the s
 kest check --require-coverage
 ```
 
-For a production enforcement setup, use protected workflow and policy files, pin the Kest binary, and use `--trusted` with approved exceptions plus `--expect-policy` to identify the expected policy. See the [complete CI integration guide](docs/ci.md).
+For a production enforcement setup, use protected workflow and policy files, pin the Kest binary, and use `--trusted` with approved exceptions plus `--expect-policy` to identify the expected policy. See the [complete CI integration guide](docs/ci.md), which also explains what a result is worth without branch protection.
 
 **Trust boundary:** Kest cannot stop someone who controls the binary, CI workflow, or approval mechanism from bypassing verification. A hash identifies evidence; it does not make an untrusted process trustworthy.
 
@@ -189,6 +193,7 @@ Kest is a developing toolchain, not a proof of program correctness.
 - [Adopting Kest](docs/adopting.md) — baselines, reviewed exceptions, type tests, and common fixes.
 - [CI integration](docs/ci.md) — trusted policy, required checks, and enforcement boundaries.
 - [Architecture](docs/architecture.md) — compiler backend, policy engine, process limits, and build integrity.
+- [Vision and roadmap](docs/roadmap.md) — where Kest is going, and what is not built yet.
 - [Report schema](schema/report.schema.json) — machine-readable verification reports.
 
 ## Development and validation

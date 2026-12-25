@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use kest_core::{ExpectedError, Finding, FindingKind, LineIndex, Location};
+use kest_core::{ExpectedError, Finding, FindingKind, LibraryFunction, LineIndex, Location};
 use tsrs_ast::{CommentDirectiveKind, Kind, Node, SourceFile};
 use tsrs_checker::Checker;
 use tsrs_compiler::Program;
@@ -15,6 +15,7 @@ use tsrs_lint::rule::{RuleContext, trim_node_range, visit_lint_nodes};
 use tsrs_lint::utils::get_function_head_loc;
 
 use crate::gaps;
+use crate::promises::Packages;
 
 /// The type-aware rules reused from tsrs, with options no project configuration can reach. `void promise` still
 /// leaves a rejection unhandled, so it does not count as handling one.
@@ -198,6 +199,9 @@ impl FileFacts<'_> {
         configured: &[ConfiguredRule],
     ) -> Result<Vec<Finding>, String> {
         let mut reported = Vec::new();
+        let mut packages = Packages::default();
+        // By position in `reported`.
+        let mut origins: BTreeMap<usize, Vec<LibraryFunction>> = BTreeMap::new();
         for config in configured {
             let mut rule = tsrs_lint::registry::create_rule(config)?;
             let mut context = RuleContext {
@@ -210,11 +214,23 @@ impl FileFacts<'_> {
             };
             rule.initialize(&mut context);
             visit_lint_nodes(self.file, &mut |listener, node| {
+                let before = context.diagnostics.len();
                 gaps::visit(&config.name, &mut *rule, listener, node, &mut context);
+                if !matches!(rule_kind(&config.name), Some(FindingKind::UnhandledPromise | FindingKind::MisusedPromise))
+                {
+                    return;
+                }
+                for index in before..context.diagnostics.len() {
+                    let Some(diagnostic) = context.diagnostics.get(index).cloned() else { continue };
+                    let origin = packages.origin(&diagnostic, node, &mut context);
+                    if !origin.is_empty() {
+                        origins.insert(index, origin);
+                    }
+                }
             });
         }
         let mut findings = Vec::new();
-        for diagnostic in reported {
+        for (index, diagnostic) in reported.into_iter().enumerate() {
             // `x as any` is reported where `any` is written, and the result is followed as an `any` value.
             if diagnostic.message.id == "unsafeToAnyTypeAssertion" {
                 continue;
@@ -222,7 +238,9 @@ impl FileFacts<'_> {
             let name = diagnostic.rule.as_deref().unwrap_or_default();
             let kind = rule_kind(name).ok_or_else(|| format!("finding from an unknown rule `{name}`"))?;
             let location = diagnostic.range.as_ref().and_then(|range| self.at(Some(range.pos), Some(range.end)));
-            findings.push(self.finding(kind, first_sentence(&diagnostic.message.description), location));
+            let finding = self.finding(kind, first_sentence(&diagnostic.message.description), location);
+            let promises_from = origins.remove(&index).unwrap_or_default();
+            findings.push(Finding { promises_from, ..finding });
         }
         visit(self.file.as_node(), &mut |node| {
             for (place, kind, message) in gaps::examine(node, checker) {
