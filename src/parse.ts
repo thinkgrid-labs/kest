@@ -1,1 +1,1 @@
-export const parse = (text: string) => JSON.parse(text) as any;
+export const parse = (text: string): unknown => JSON.parse(text);
