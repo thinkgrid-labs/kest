@@ -310,8 +310,7 @@ impl Rule {
             }
             Self::MisusedPromise => {
                 "`await` the promise before testing it. For a callback or event handler, pass a synchronous function \
-                 that handles the rejection, as in `() => { save().catch(report); }`. An `async` function is accepted \
-                 if its whole body is one `try` with a `catch` that reports the error."
+                 that handles the rejection, as in `() => { save().catch(report); }`."
             }
             Self::UnreachableCode => "Delete the code, or correct the condition or early exit before it.",
             Self::Fallthrough => {
