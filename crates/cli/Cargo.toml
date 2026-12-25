@@ -16,5 +16,8 @@ tempfile.workspace = true
 kest_backend_tsrs.workspace = true
 kest_core.workspace = true
 
+[target.'cfg(target_env = "musl")'.dependencies]
+mimalloc-safe.workspace = true
+
 [lints]
 workspace = true

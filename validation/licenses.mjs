@@ -8,7 +8,8 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const targets = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", "x86_64-apple-darwin", "aarch64-apple-darwin", "x86_64-pc-windows-msvc"];
+const platforms = JSON.parse(readFileSync(join(root, "packaging/platforms.json"), "utf8"));
+const targets = Object.values(platforms).map(({ target }) => target);
 const text = (path) => readFileSync(path, "utf8").replaceAll("\r\n", "\n").trim();
 
 function shipped(target) {

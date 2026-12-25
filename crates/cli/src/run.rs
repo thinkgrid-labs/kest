@@ -19,7 +19,7 @@ use crate::args::{self, Args, Baseline, Command, Format, Options};
 use crate::commit::{self, Store};
 use crate::project::{Results, Target, shown};
 use crate::supervisor::{Engine, Workers};
-use crate::{coverage, explain};
+use crate::{coverage, explain, init};
 
 /// The one place the tool's name comes from is the package name in `Cargo.toml`.
 const TOOL: &str = env!("CARGO_PKG_NAME");
@@ -60,6 +60,14 @@ pub(crate) fn main() -> ExitCode {
         Ok(Args { command: Command::Explain(code), .. }) => match explain::explain(&code) {
             Ok(text) if format == Format::Human => return print(&text.to_human(), 0),
             Ok(text) => return print_json(serde_json::to_string_pretty(&text), 0),
+            Err(message) => (stopped(&backend, message), EXIT_USAGE),
+        },
+        Ok(Args { command: Command::Init, options, .. }) => match init::init(options.project.as_deref()) {
+            Ok(path) if format == Format::Human => {
+                let text = format!("wrote {}\nPut your code in `src`, then run `{TOOL} check`.\n", path.display());
+                return print(&text, 0);
+            }
+            Ok(path) => return print_json(serde_json::to_string_pretty(&serde_json::json!({ "written": [path] })), 0),
             Err(message) => (stopped(&backend, message), EXIT_USAGE),
         },
         Ok(args) => execute(&mut Workers::new(args.limits), &backend, &args),
@@ -103,6 +111,7 @@ fn usage() -> String {
          \n\
          check             verify the project and every project it references\n\
          build             verify, then compile; writes nothing unless everything passes\n\
+         init              write a first tsconfig.json; never changes an existing one\n\
          baseline          record existing violations in {BASELINE_FILE}, to adopt the tool step by step\n\
          explain <code>    describe a rule, such as ANY001 or TS2322\n\
          \n\
@@ -121,7 +130,8 @@ fn usage() -> String {
          --owner <who> --reason <text> --expires <YYYY-MM-DD>    write a first baseline\n\
          --shrink                                                remove what is fixed; never adds\n\
          \n\
-         Exit codes: 0 passed, 1 violations, 2 usage error, 3 no verdict (the toolchain failed)\n"
+         Exit codes: 0 passed, 1 violations, 2 usage error, 3 no verdict (the toolchain failed)\n\
+         Guides: https://github.com/thinkgrid-labs/kest#documentation\n"
     )
 }
 
@@ -484,7 +494,18 @@ fn locate(project: Option<&Path>) -> Result<(String, String), String> {
     let given = working_directory.join(project.unwrap_or(Path::new("")));
     let config_file = if given.is_dir() { given.join("tsconfig.json") } else { given };
     if !config_file.is_file() {
-        return Err(format!("no project configuration at `{}`", config_file.display()));
+        let missing = format!("no project configuration at `{}`", config_file.display());
+        if project.is_some() {
+            return Err(missing);
+        }
+        // Only named, not used: which project is checked must not depend on what lies above it.
+        let above = working_directory.ancestors().skip(1).find(|above| above.join("tsconfig.json").is_file());
+        return Err(match above {
+            Some(above) => {
+                format!("{missing}; there is one in `{}`: run {TOOL} there or name it with `-p`", above.display())
+            }
+            None => format!("{missing}; name one with `-p <path>`, or write a first one with `{TOOL} init`"),
+        });
     }
     let text = |path: &Path| {
         path.to_str().map(|path| absolute("", path)).ok_or_else(|| format!("`{}` is not valid UTF-8", path.display()))
