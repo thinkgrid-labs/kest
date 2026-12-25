@@ -124,7 +124,8 @@ fn another_policy_is_refused() {
     assert_eq!((code, &refused["status"]), (3, &Value::from("error")));
 }
 
-/// Takes far longer than a second to check: every pair of these large unions is compared.
+/// Takes far longer than a second to check, also on fast machines: each of these functions compares every pair of two
+/// large unions, which costs about 10 ms in a release build.
 fn slow_source() -> String {
     let members = |prefix: &str| {
         (0..1500)
@@ -133,7 +134,7 @@ fn slow_source() -> String {
             .join(" | ")
     };
     let mut source = format!("type A = {};\ntype B = {};\n", members("a"), members("b"));
-    for n in 0..40 {
+    for n in 0..4000 {
         writeln!(source, "export const f{n} = (a: A & {{ x: {n} }}): B | {{ y: {n} }} => a;").unwrap();
     }
     source
@@ -149,6 +150,9 @@ fn a_run_that_takes_too_long_is_no_verdict() {
         assert!(started.elapsed() < Duration::from_secs(10), "{name}: {:?}", started.elapsed());
         // Whether it hangs or crashes, the answer is the same.
         assert_eq!((code, &found["status"]), (3, &Value::from("error")), "{name}: {found:#}");
+        if name == "unions" {
+            assert!(found["error"].as_str().unwrap().contains("--timeout"), "{found:#}");
+        }
         assert!(!directory.join("dist").exists());
     }
 }
@@ -188,6 +192,7 @@ fn no_worker_outlives_the_command() {
         std::thread::sleep(Duration::from_millis(10));
     }
     std::thread::sleep(Duration::from_millis(300));
+    assert!(command.try_wait().unwrap().is_none(), "finished before it could be stopped");
     command.kill().unwrap();
     command.wait().unwrap();
     assert_eq!(workers.len(), 1);
