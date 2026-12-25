@@ -151,6 +151,13 @@ fn render_diagnostic(out: &mut String, diagnostic: &Diagnostic) {
             line(out, format_args!("{margin} | {}{}", " ".repeat(before), "^".repeat(width)));
         }
     }
+    for related in &diagnostic.related {
+        let (file, start) = (printable(&related.location.file), related.location.start);
+        line(out, format_args!("{margin} = {file}:{}:{}: {}", start.line, start.column, related.role.text()));
+    }
+    if diagnostic.more_related > 0 {
+        line(out, format_args!("{margin} = and {} more place(s)", diagnostic.more_related));
+    }
     line(out, format_args!("{margin} = why: {}", diagnostic.explanation));
     line(out, format_args!("{margin} = help: {}", diagnostic.remediation));
     out.push('\n');

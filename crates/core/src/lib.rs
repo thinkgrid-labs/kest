@@ -20,11 +20,11 @@ mod rule;
 
 pub use backend::{
     Analysis, Artifact, ArtifactSink, BackendError, BackendIdentity, Check, CompilerBackend, Coverage, DeclarationSink,
-    Description, ExpectedError, Finding, FindingKind, Input, LibraryFunction, MAX_FINDINGS, Mode, Mount,
+    Description, ExpectedError, Finding, FindingKind, Input, LibraryFunction, MAX_FINDINGS, MAX_RELATED, Mode, Mount,
     ProjectRequest, ProvisionalDeclaration, Session,
 };
 pub use date::Date;
-pub use diagnostic::{Diagnostic, LineIndex, Location, Position, Severity};
+pub use diagnostic::{Diagnostic, LineIndex, Location, Position, Related, Role, Severity};
 pub use digest::{sha256, sha256_list};
 pub use handled::{AcceptedFunction, HandledPromise};
 pub use policy::{CommitApproval, EmitApproval, Verdict};

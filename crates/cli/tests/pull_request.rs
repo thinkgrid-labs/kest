@@ -16,6 +16,12 @@ const BASELINE: &str = "strict-baseline.json";
 const OLD: &str = "export const f = (names: string[]): string => names[0];\n";
 const KEPT: &str = "export const kept: any = 1;\n";
 const BAD: &str = "export const bad: any = 1;\n";
+const LATE: &str = "import { save } from \"lib\";\nexport const bad = async (): Promise<void> => {\n  const first = save();\n  \
+                    await save();\n  await first;\n};\n";
+const ESCAPING: &str = "import { save } from \"lib\";\nexport const bad = async (): Promise<void> => {\n  try {\n    return \
+                        save();\n  } catch {\n    return undefined;\n  }\n};\n";
+const RETURNED: &str = "import { save } from \"lib\";\nexport const bad: () => () => void = () => async () => {\n  await \
+                        save();\n};\n";
 
 /// Files that a pull request adds or replaces.
 type Changes<'a> = &'a [(&'a str, &'a str)];
@@ -169,6 +175,15 @@ fn nothing_in_a_pull_request_gets_around_the_check() {
             &[("src/bad.ts", "import { save } from \"lib\";\nsave();\n"), (EXCEPTIONS, &approving)],
             "EXC004",
         ),
+        (
+            "an approved function for a promise that is late",
+            &[("src/bad.ts", LATE), (EXCEPTIONS, &approving)],
+            "EXC004",
+        ),
+        ("a promise without a handler in time", &[("src/bad.ts", LATE)], "PRM003"),
+        ("a promise that leaves its `try`", &[("src/bad.ts", ESCAPING)], "PRM004"),
+        ("the same in a test", &[("src/bad.test.ts", LATE), ("src/__tests__/bad.ts", ESCAPING)], "PRM003"),
+        ("a returned async callback", &[("src/bad.ts", RETURNED)], "PRM002"),
         (
             "a type test",
             &[("src/bad.ts", "// @ts-expect-error TS2322\nexport const bad: number = \"\";\n"), (EXCEPTIONS, &testing)],

@@ -16,7 +16,7 @@ use tsrs_lint::engine::ConfigHost;
 use tsrs_tsoptions::ParsedCommandLine;
 use tsrs_vfs::{FS, bundled, osvfs};
 
-use crate::facts::{self, Expectation, FileFacts};
+use crate::facts::{self, Examined, Expectation, FileFacts};
 use crate::files::{self, Overlay, Snapshot};
 use crate::options;
 
@@ -162,9 +162,9 @@ impl TsrsSession {
     fn on_checkers(
         program: &'static Program,
         files: &[P<SourceFile>],
-        examine: impl Fn(&mut Checker, P<SourceFile>) -> Result<Vec<Finding>, String> + Sync,
-    ) -> Result<Vec<Finding>, BackendError> {
-        let examined: Mutex<BTreeMap<usize, Result<Vec<Finding>, String>>> = Mutex::default();
+        examine: impl Fn(&mut Checker, P<SourceFile>) -> Result<Examined, String> + Sync,
+    ) -> Result<Examined, BackendError> {
+        let examined: Mutex<BTreeMap<usize, Result<Examined, String>>> = Mutex::default();
         let pooled = program.for_each_checker_group(&Context::background(), files, |checker, index, file| {
             let findings = examine(checker, file);
             // The map stays valid if another thread panicked, and that panic still ends the command.
@@ -175,8 +175,13 @@ impl TsrsSession {
             let (done, all) = (examined.len(), files.len());
             return Err(BackendError::Failed(format!("only {done} of {all} files were analyzed")));
         }
-        let findings: Result<Vec<Vec<Finding>>, String> = examined.into_values().collect();
-        Ok(findings.map_err(BackendError::Failed)?.into_iter().flatten().collect())
+        let mut all = Examined::default();
+        for one in examined.into_values() {
+            let Examined { findings, unfinished } = one.map_err(BackendError::Failed)?;
+            all.findings.extend(findings);
+            all.unfinished.extend(unfinished);
+        }
+        Ok(all)
     }
 
     /// The sources the project is responsible for: everything except the standard library, dependencies, JSON and the
@@ -210,12 +215,13 @@ impl TsrsSession {
         Ok(())
     }
 
+    /// Returns the functions that were too large to walk through.
     fn check_types(
         &mut self,
         program: &'static Program,
         context: &Context,
         files: &[P<SourceFile>],
-    ) -> Result<(), BackendError> {
+    ) -> Result<Vec<String>, BackendError> {
         let working_directory = self.working_directory.clone();
         // Every file is checked before any rule runs: a rule's type query could otherwise meet an error first and
         // leave it without a location.
@@ -230,10 +236,10 @@ impl TsrsSession {
         let found = Self::on_checkers(program, files, |checker, file| {
             FileFacts::new(file, &working_directory).type_aware(program, checker, &rules)
         })?;
-        self.findings.extend(found);
+        self.findings.extend(found.findings);
         // Errors found while the rules ran, such as missing global types.
         self.report(&program.get_global_diagnostics(context))?;
-        Ok(())
+        Ok(found.unfinished)
     }
 
     /// JavaScript that a project file imports and the program does not contain, because the project leaves `allowJs` off.
@@ -389,10 +395,13 @@ impl TsrsSession {
             broken |= self.report(&program.get_global_diagnostics(&context))?;
         }
         if !broken {
-            self.check_types(program, &context, &files)?;
+            coverage.unfinished = self.check_types(program, &context, &files)?;
             self.check_type_test_imports(program, &files);
             coverage.completed.insert(Check::Types);
             coverage.completed.insert(Check::TypeAware);
+            if coverage.unfinished.is_empty() {
+                coverage.completed.insert(Check::Behavior);
+            }
             analysis.expected_errors = facts::settle_expectations(&mut self.findings, expectations);
         }
         Ok(())

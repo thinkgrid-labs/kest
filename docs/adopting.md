@@ -26,7 +26,8 @@ This writes `strict-baseline.json`. From then on only new violations fail.
 - Each entry matches one line of code in one file, with a count. Moving the line is fine. Changing it is not.
 - When you fix a violation, its entry becomes an error. `kest baseline --shrink` removes it. Nothing adds to
   an existing baseline.
-- A new version of Kest can report more. If so, fix what is new, or delete the baseline and write a new one.
+- A new version of Kest can report more. If so, fix what is new, or delete the baseline and write a new one. Policy 0.6
+  added PRM003 and PRM004.
 - It ends on the given date, at most a year away.
 
 When the baseline is empty, delete it and drop `--migration`.
@@ -62,7 +63,7 @@ that with their full path, so for a package beside yours write `../other/src/ids
 ## 4. Name functions that handle their own failures
 
 Some libraries catch the failure of a promise themselves. React Query's `invalidateQueries` does: it stores the error in
-the query. PRM001 and PRM002 still report such calls, because the types do not show the difference. An exception for
+the query. PRM001, PRM002 and PRM003 still report such calls, because the types do not show the difference. An exception for
 each line would be tedious, so you can approve the function instead:
 
 ```json
@@ -98,7 +99,7 @@ later versions that the entry covers.
   number, as in `navigate("/home")`. Do not approve a function that fails because of these.
 
 An entry covers one function in one package, everywhere in the project. It accepts only calls whose promise nobody waits
-for:
+for, or waits for too late:
 
 | Code | With the entry above |
 |---|---|
@@ -111,6 +112,8 @@ for:
 | `client.invalidateQueries().then(show)` | Reported: `show` can fail |
 | `ready ? client.invalidateQueries() : save()` | Reported, because of `save` |
 | `if (client.invalidateQueries())` | Reported: a promise is always true |
+| `const done = client.invalidateQueries(); await save(); await done;` | Accepted |
+| `try { return client.invalidateQueries(); } finally { ... }` | Reported: `finally` runs before it is done |
 
 **The object must come from the library**, and a type does not show that. `const client: QueryClient = new MyClient()` is
 your own code with the library's type on it. Kest follows the value to what made it:

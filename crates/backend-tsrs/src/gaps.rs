@@ -5,10 +5,11 @@
 //! of tsrs, the comparison with tsgolint shows which parts can go.
 
 use kest_core::FindingKind;
-use tsrs_ast::{Kind, Node};
+use tsrs_ast::{Kind, Node, SourceFile};
 use tsrs_checker::{Checker, ContextFlags, SignatureKind, Type, TypeFlags};
 use tsrs_core::P;
-use tsrs_lint::rule::{Listener, Rule, RuleContext};
+use tsrs_lint::protocol::Range;
+use tsrs_lint::rule::{Listener, Rule, RuleContext, trim_node_range};
 use tsrs_lint::utils;
 
 /// The message for a type that could not be resolved, in the words that mark it as such.
@@ -124,6 +125,51 @@ fn misused_method(method: P<Node>, checker: &mut Checker) -> Option<Gap> {
         }
     }
     None
+}
+
+/// A callback that returns a promise, returned where a callback without a result is expected, in the two forms that the
+/// rule does not look at: `() => async () => { ... }`, which has no `return`, and a `return` in a function whose result
+/// type is in parentheses, as in `(): (() => void) => { ... }`.
+pub(crate) fn returned_callback(node: P<Node>, checker: &mut Checker) -> Option<P<Node>> {
+    let value = match node.kind() {
+        Kind::ArrowFunction => node.body().filter(|body| body.kind() != Kind::Block)?,
+        Kind::ReturnStatement => {
+            let value = node.expression()?;
+            let function = tsrs_ast::get_containing_function(node)?;
+            function.type_node().filter(|written| written.kind() == Kind::ParenthesizedType)?;
+            value
+        }
+        _ => return None,
+    };
+    // Most returned values are no functions, and their own type is known already.
+    let value_type = checker.get_type_at_location(value);
+    let value_type = checker.get_apparent_type(value_type);
+    if returns(checker, value, value_type) != Some(Returns::Promise) {
+        return None;
+    }
+    let expected = checker.get_contextual_type(value, ContextFlags::None)?;
+    (returns(checker, value, expected) == Some(Returns::Nothing)).then_some(value)
+}
+
+/// The message for such a callback, in the words of the rule.
+pub(crate) const RETURNED_CALLBACK: &str = "Promise-returning function provided to return value where a void return was \
+                                            expected";
+
+/// The part of a callback to mark, as the rule does.
+pub(crate) fn callback_range(file: P<SourceFile>, callback: P<Node>) -> Range {
+    let callback = tsrs_ast::skip_parentheses(callback);
+    if !tsrs_ast::is_function_like(callback) {
+        return trim_node_range(file, callback);
+    }
+    if let Some(written) = callback.type_node() {
+        return trim_node_range(file, written);
+    }
+    if callback.kind() == Kind::ArrowFunction
+        && let Some(arrow) = callback.as_arrow_function().equals_greater_than_token
+    {
+        return trim_node_range(file, arrow);
+    }
+    utils::get_function_head_loc(file, callback)
 }
 
 #[derive(PartialEq, Eq)]

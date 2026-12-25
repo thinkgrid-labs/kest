@@ -167,6 +167,32 @@ fn a_baseline_only_shrinks_and_is_never_a_strict_pass() {
     assert_eq!(errors(&report(&directory, &["check", "--migration"]).1), ["ANY001"]);
 }
 
+/// A project that has promises without a handler can adopt the rules step by step: each promise is one entry, which holds
+/// wherever the promise moves and however many places the report names, and a new one stands.
+#[test]
+fn a_baseline_records_each_promise_once() {
+    let head = "export declare function load(id?: number): Promise<string>;\n";
+    let late = "export const late = async (): Promise<string> => {\n  const p = load();\n  await load(2);\n  return await \
+                p;\n};\n";
+    let leaving = "export const leaving = async (): Promise<string> => {\n  try {\n    return load(3);\n  } catch {\n    \
+                   return \"\";\n  }\n};\n";
+    let directory = scratch("baseline-promises", &[("src/index.ts", &format!("{head}{late}{leaving}"))]);
+    assert_eq!(errors(&report(&directory, &["check"]).1), ["PRM003", "PRM004"]);
+    let date = soon();
+    let create: Vec<&str> = BASELINE.iter().map(|&arg| if arg == "DATE" { &date } else { arg }).collect();
+    let (code, created) = report(&directory, &create);
+    assert_eq!((code, &created["summary"]["baselined"]), (0, &json!(2)), "{created:#}");
+
+    let moved = late.replacen("  await load(2);\n", "  await load(2);\n  if (Math.random() > 0.5) return \"\";\n", 1);
+    write(&directory, "src/index.ts", &format!("{head}\n\n{leaving}{moved}"));
+    let (code, found) = report(&directory, &["check", "--migration"]);
+    assert_eq!((code, &found["summary"]["baselined"]), (0, &json!(2)), "{found:#}");
+
+    let more = late.replace("late", "more");
+    write(&directory, "src/index.ts", &format!("{head}{late}{leaving}{more}"));
+    assert_eq!(errors(&report(&directory, &["check", "--migration"]).1), ["PRM003"]);
+}
+
 /// An error that plain `tsc` reports was never allowed, so migrating must not hide it.
 #[test]
 fn a_baseline_does_not_cover_errors_the_project_already_had() {

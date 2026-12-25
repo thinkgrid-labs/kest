@@ -109,15 +109,17 @@ function compareDiagnostics(name, config, cwd, report) {
 const CODES = {
   "no-floating-promises": "PRM001", "no-misused-promises": "PRM002", "no-unsafe-type-assertion": "CST001",
   "no-unsafe-argument": "ANY003", "no-unsafe-assignment": "ANY003", "no-unsafe-call": "ANY003",
-  "no-unsafe-member-access": "ANY003", "no-unsafe-return": "ANY003",
+  "no-unsafe-member-access": "ANY003", "no-unsafe-return": "ANY003", "return-await": "PRM004",
 };
+const OPTIONS = { "no-floating-promises": { ignoreVoid: false }, "return-await": "error-handling-correctness-only" };
+// Everything else that `return-await` says is about style.
+const ESCAPES = "requiredPromiseAwait";
 
 // Every finding of the type-aware rules: code and range. `cwd` must hold the tsconfig.json tsgolint is to use.
 function compareRules(name, config, cwd, report) {
   const files = run(tsc, ["-p", config, "--listFilesOnly"], { cwd }).stdout.split(/\r?\n/).filter((file) => file &&
     !file.includes("/node_modules/") && !file.includes("\\node_modules\\") && !/\.(json|css|svg)$/.test(file));
-  const rules = Object.keys(CODES).map((rule) =>
-    rule === "no-floating-promises" ? { name: rule, options: { ignoreVoid: false } } : { name: rule });
+  const rules = Object.keys(CODES).map((name) => ({ name, options: OPTIONS[name] }));
   const input = Buffer.from(JSON.stringify({ version: 2, configs: [{ file_paths: files.map((file) => resolve(cwd, file)), rules }] }));
   const { stdout, status } = run(tsgolint, ["headless"], { cwd, input, encoding: "buffer" });
   if (status !== 0) throw new Error(`${name}: tsgolint ended with ${status}: ${stdout.toString().slice(0, 1000)}`);
@@ -135,6 +137,7 @@ function compareRules(name, config, cwd, report) {
     if (!CODES[rule]) throw new Error(`${name}: tsgolint: ${text}`);
     // Reported where `any` is written, as ANY001.
     if (message.id === "unsafeToAnyTypeAssertion") continue;
+    if (rule === "return-await" && message.id !== ESCAPES) continue;
     theirs.add(`${CODES[rule]} ${shown(cwd, file)}:${range.pos}-${range.end}`);
   }
   // Stricter on purpose: tsgolint accepts a discarded promise in `return void save()` and a base class of type `any`.

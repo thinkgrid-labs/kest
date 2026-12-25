@@ -46,6 +46,46 @@ pub struct Location {
     pub source: String,
 }
 
+/// What happens at a further place of a finding.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub enum Role {
+    /// The function waits for something else while the promise has no handler.
+    WaitsHere,
+    /// The promise goes out of reach without a handler.
+    DroppedHere,
+    /// Another value takes the place of the promise, which has no handler.
+    OverwrittenHere,
+    /// This `catch` does not run when the promise is rejected.
+    NotCaughtHere,
+    /// This `finally` does not wait for the promise.
+    NotAwaitedHere,
+}
+
+impl Role {
+    /// The role in words, to stand beside the place.
+    #[must_use]
+    pub const fn text(self) -> &'static str {
+        match self {
+            Self::WaitsHere => "waits here, before the promise has a handler",
+            Self::DroppedHere => "leaves here, and the promise never gets a handler",
+            Self::OverwrittenHere => "replaced here, and the first promise never gets a handler",
+            Self::NotCaughtHere => "does not run if the promise is rejected",
+            Self::NotAwaitedHere => "runs without waiting for the promise",
+        }
+    }
+}
+
+/// A further place that explains a finding.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct Related {
+    /// Where.
+    pub location: Location,
+    /// What happens there.
+    pub role: Role,
+}
+
 /// One reported violation.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -76,6 +116,11 @@ pub struct Diagnostic {
     /// Whether this is about a type that the compiler could not resolve. If compiler errors stand as well, it probably
     /// goes away with them.
     pub unresolved: bool,
+    /// Further places that explain the violation, by position. Not part of the fingerprint: moving or changing one of
+    /// them does not make this another violation.
+    pub related: Vec<Related>,
+    /// How many further places were left out.
+    pub more_related: usize,
 }
 
 impl Diagnostic {
@@ -104,6 +149,8 @@ impl Diagnostic {
             fingerprint,
             promises_from: Vec::new(),
             unresolved: false,
+            related: Vec::new(),
+            more_related: 0,
         }
     }
 

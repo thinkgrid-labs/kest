@@ -129,6 +129,25 @@ fn an_approved_function_is_accepted_wherever_it_is_called() {
     assert_eq!(errors(&report(&directory, &["check"]).1), ["PRM001", "PRM001", "ANY001"]);
 }
 
+/// The approval says that the promise never rejects, or that somebody looks at its rejection. So it can wait in a
+/// variable. It says nothing about when the promise ends, which is what matters when it leaves a `try`.
+#[test]
+fn an_approved_function_may_wait_in_a_variable_but_not_leave_a_try() {
+    let late = "export const late = async (): Promise<void> => { const p = client.refetch(); await client.refetch(); \
+                await p; };\n";
+    let leaving = "export const leaving = async (): Promise<unknown> => { try { return client.refetch(); } finally { \
+                   on(\"end\", () => undefined); } };\n";
+    let directory = project("handled-stored", &format!("{late}{leaving}"));
+    assert_eq!(errors(&report(&directory, &["check"]).1), ["PRM003", "PRM004"]);
+    approve(&directory, &[approval("Client.refetch")]);
+    let (_, found) = report(&directory, &["check"]);
+    assert_eq!((errors(&found), &found["summary"]["excepted"]), (vec!["PRM004"], &json!(1)), "{found:#}");
+    // A promise that is made from it is another one, so nothing uses the approval.
+    let derived = late.replacen("client.refetch()", "client.refetch().then(() => local())", 1);
+    write(&directory, "src/index.ts", &format!("{IMPORTS}{derived}"));
+    assert_eq!(errors(&report(&directory, &["check"]).1), ["EXC003", "PRM003"]);
+}
+
 #[test]
 fn functions_are_named_by_what_declares_them() {
     let directory = project("handled-named", "");

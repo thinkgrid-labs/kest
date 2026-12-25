@@ -24,6 +24,8 @@ enum Behavior {
     AnalysisFails,
     Panics,
     SkipsTypes,
+    SkipsPromises,
+    LeavesFunctionOut,
     FindsTooMuch,
     Violation,
     EmitFails,
@@ -65,6 +67,11 @@ impl Session for Fake {
             Behavior::SkipsTypes => {
                 coverage.completed.remove(&Check::Types);
             }
+            Behavior::SkipsPromises => {
+                coverage.completed.remove(&Check::Behavior);
+            }
+            // Even if it claims that it finished.
+            Behavior::LeavesFunctionOut => coverage.unfinished.push("`big` at a.ts:1".into()),
             Behavior::FindsTooMuch => coverage.truncated = true,
             Behavior::Violation => findings.push(Finding::project(FindingKind::ExplicitAny, "m")),
             _ => {}
@@ -128,9 +135,15 @@ fn build(behavior: Behavior) -> (Status, u8, bool, bool) {
 
 #[test]
 fn a_compiler_that_cannot_finish_never_passes_or_emits() {
-    for behavior in
-        [Behavior::Unavailable, Behavior::AnalysisFails, Behavior::Panics, Behavior::SkipsTypes, Behavior::FindsTooMuch]
-    {
+    for behavior in [
+        Behavior::Unavailable,
+        Behavior::AnalysisFails,
+        Behavior::Panics,
+        Behavior::SkipsTypes,
+        Behavior::SkipsPromises,
+        Behavior::LeavesFunctionOut,
+        Behavior::FindsTooMuch,
+    ] {
         assert_eq!(build(behavior), (Status::Error, EXIT_NO_VERDICT, false, false), "{behavior:?}");
     }
 }

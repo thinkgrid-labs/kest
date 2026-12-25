@@ -2,14 +2,14 @@
 
 use std::collections::BTreeSet;
 
-use crate::backend::{Analysis, BackendError, BackendIdentity, Check, Coverage, Finding, FindingKind};
+use crate::backend::{Analysis, BackendError, BackendIdentity, Check, Coverage, Finding, FindingKind, keep_first};
 use crate::diagnostic::{Diagnostic, Severity};
 use crate::digest::sha256_list;
 use crate::exceptions::{Acceptances, Ledger};
 use crate::rule::Rule;
 
 /// Version of the rule set, in every machine-readable report. Raise it when a rule or locked flag changes.
-pub const VERSION: &str = "0.5";
+pub const VERSION: &str = "0.6";
 
 /// A compiler flag the policy controls.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -193,6 +193,9 @@ fn missing_checks(coverage: &Coverage) -> Vec<Check> {
 
 fn require_complete(coverage: &Coverage) -> Result<(), BackendError> {
     let missing = missing_checks(coverage);
+    if let Some(place) = coverage.unfinished.first() {
+        return Err(BackendError::LimitExceeded(place.clone()));
+    }
     if !missing.is_empty() {
         return Err(BackendError::Incomplete(missing));
     }
@@ -210,7 +213,15 @@ pub fn diagnose_all<'a>(findings: impl IntoIterator<Item = &'a Finding>) -> Vec<
     // One place can be reported by two rules, or in two projects that see different versions of a package. All of what
     // was seen counts, and a promise of unknown origin stays one.
     diagnostics.dedup_by(|next, kept| {
-        let same = next.sort_key() == kept.sort_key() && next.compiler_code == kept.compiler_code;
+        // What is said about a promise in a variable depends on the first way it can be lost, which other types can
+        // change. It stays one promise.
+        let is_same_promise =
+            next.code == Rule::UnguardedPromise.code() && (next.code, &next.location) == (kept.code, &kept.location);
+        let same = is_same_promise || next.sort_key() == kept.sort_key() && next.compiler_code == kept.compiler_code;
+        if same && next.related != kept.related {
+            kept.related.append(&mut next.related);
+            kept.more_related = keep_first(&mut kept.related).max(kept.more_related).max(next.more_related);
+        }
         if same && next.promises_from != kept.promises_from {
             if next.promises_from.is_empty() || kept.promises_from.is_empty() {
                 kept.promises_from.clear();
@@ -236,6 +247,8 @@ fn diagnose(finding: &Finding) -> Diagnostic {
         FindingKind::FileSuppression => (Rule::FileSuppression, None),
         FindingKind::UnhandledPromise => (Rule::UnhandledPromise, None),
         FindingKind::MisusedPromise => (Rule::MisusedPromise, None),
+        FindingKind::UnguardedPromise => (Rule::UnguardedPromise, None),
+        FindingKind::EscapingPromise => (Rule::EscapingPromise, None),
         FindingKind::WeakenedSetting => (Rule::WeakenedSetting, None),
         FindingKind::IgnoredSetting => (Rule::IgnoredSetting, None),
         FindingKind::UnsupportedProject => (Rule::UnsupportedProject, None),
@@ -244,7 +257,13 @@ fn diagnose(finding: &Finding) -> Diagnostic {
     };
     let diagnostic =
         Diagnostic::new(rule, finding.message.clone(), finding.location.clone(), compiler_code, &finding.context);
-    Diagnostic { promises_from: finding.promises_from.clone(), unresolved: finding.unresolved, ..diagnostic }
+    Diagnostic {
+        promises_from: finding.promises_from.clone(),
+        unresolved: finding.unresolved,
+        related: finding.related.clone(),
+        more_related: finding.more_related,
+        ..diagnostic
+    }
 }
 
 /// The rule a TypeScript error code belongs to. TypeScript keeps its codes stable across releases.
@@ -264,7 +283,7 @@ pub fn compiler_rule(code: u32) -> Rule {
 mod tests {
     use super::*;
     use crate::backend::LibraryFunction;
-    use crate::diagnostic::LineIndex;
+    use crate::diagnostic::{LineIndex, Related, Role};
 
     fn analysis(kinds: &[FindingKind]) -> Analysis {
         let findings = kinds.iter().map(|&kind| Finding::project(kind, "m")).collect();
@@ -297,6 +316,9 @@ mod tests {
         let mut truncated = analysis(&[]);
         truncated.coverage.truncated = true;
         cases.push(truncated);
+        let mut unfinished = analysis(&[]);
+        unfinished.coverage.unfinished = vec!["`big` at a.ts:1".to_owned()];
+        cases.push(unfinished);
         cases
     }
 
@@ -362,6 +384,30 @@ mod tests {
             let diagnostics = diagnose_all(&findings);
             assert!(matches!(&diagnostics[..], [only] if only.promises_from == expected), "{diagnostics:?}");
         }
+    }
+
+    #[test]
+    fn a_promise_that_two_projects_see_is_one_report() {
+        let text = "const p = load();\nawait a;\nreturn;\nawait b;\nawait c;\nawait d;\n";
+        let index = LineIndex::new(text);
+        let seen = |offsets: &[usize], message: &str| {
+            let place =
+                |&offset: &usize| Related { location: index.location("/a.ts", offset, offset), role: Role::WaitsHere };
+            Finding {
+                location: Some(index.location("/a.ts", 6, 7)),
+                ..Finding::project(FindingKind::UnguardedPromise, message)
+            }
+            .with_related(offsets.iter().map(place).collect())
+        };
+        // Types that differ can make another place the first one, and so another message.
+        let diagnostics = diagnose_all(&[seen(&[27, 35], "one"), seen(&[18, 27], "two")]);
+        let [only] = &diagnostics[..] else { unreachable!("{diagnostics:?}") };
+        let lines: Vec<usize> = only.related.iter().map(|related| related.location.start.line).collect();
+        assert_eq!((lines, only.more_related), (vec![2, 3, 4], 0));
+        // No more places than one project may name.
+        let diagnostics = diagnose_all(&[seen(&[18, 27, 35], "one"), seen(&[35, 44, 53], "one")]);
+        let [only] = &diagnostics[..] else { unreachable!("{diagnostics:?}") };
+        assert_eq!((only.related.len(), only.more_related), (4, 1));
     }
 
     #[test]

@@ -4,6 +4,7 @@
 //! `node_modules` decides what is checked. The tsrs library API carries no stability promise, so every use of it is
 //! in this crate, pinned to one exact version.
 
+mod behavior;
 mod facts;
 mod files;
 mod gaps;

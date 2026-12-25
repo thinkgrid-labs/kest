@@ -64,7 +64,7 @@
       "type": "array",
       "items": {
         "type": "object",
-        "required": ["code", "rule", "severity", "message", "location", "explanation", "remediation", "compilerCode", "fingerprint", "promisesFrom", "unresolved"],
+        "required": ["code", "rule", "severity", "message", "location", "explanation", "remediation", "compilerCode", "fingerprint", "promisesFrom", "unresolved", "related", "moreRelated"],
         "properties": {
           "code": { "type": "string" },
           "rule": { "type": "string" },
@@ -76,6 +76,23 @@
           "compilerCode": { "type": ["string", "null"] },
           "fingerprint": { "type": "string" },
           "unresolved": { "type": "boolean", "description": "Whether this is about a type that the compiler could not resolve. If compiler errors stand as well, it probably goes away with them, so fix those first." },
+          "related": {
+            "type": "array",
+            "maxItems": 4,
+            "description": "Further places that explain the violation, by position. They are not part of the fingerprint.",
+            "items": {
+              "type": "object",
+              "required": ["location", "role"],
+              "properties": {
+                "location": { "$ref": "#/$defs/location" },
+                "role": {
+                  "enum": ["waitsHere", "droppedHere", "overwrittenHere", "notCaughtHere", "notAwaitedHere"],
+                  "description": "What happens there: the function waits for something else while the promise has no handler; the promise goes out of reach without a handler; another value takes its place; this `catch` does not run if the promise is rejected; this `finally` does not wait for the promise."
+                }
+              }
+            }
+          },
+          "moreRelated": { "type": "integer", "minimum": 0, "description": "How many further places were left out." },
           "promisesFrom": {
             "type": "array",
             "description": "For a promise nobody waits for: the functions of installed packages that return the promises. Empty if even one promise comes from anywhere else, or if it is not certain what made it or what the function was called with.",

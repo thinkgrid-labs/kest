@@ -97,7 +97,7 @@ fn an_async_callback_is_reported_wherever_nobody_waits() {
             "on(async () => { try { await load(); } catch {} });",
             "on(async () => { try { await load(); } finally { clean(); } });",
             "on(async () => { clean(); try { await load(); } catch (error) { report(error); } });",
-            "on(async () => { try { return load(); } catch (error) { report(error); return \"\"; } });",
+            "on(async () => { try { return await load(); } catch (error) { report(error); return \"\"; } });",
             "get(\"/\", async (id, response, next) => { try { response.json(await load(id)); } catch (error) { next(error); } });",
             "get(\"/\", async function (id, response, next) { try { response.json(await load(id)); } catch (e) { next(e); } });",
             "get(\"/\", async (id, response, next = clean) => { try { await load(id); } catch { next(); } });",
@@ -112,6 +112,12 @@ fn an_async_callback_is_reported_wherever_nobody_waits() {
             "[1].filter(async () => { try { return await load(); } catch (e) { report(e); return \"\"; } });",
         ],
         &["PRM002"],
+    );
+    // Its own `catch` does not see the failure either, which is another mistake.
+    check_all(
+        "callbacks-places-try",
+        &["on(async () => { try { return load(); } catch (error) { report(error); return \"\"; } });"],
+        &["PRM002", "PRM004"],
     );
 }
 

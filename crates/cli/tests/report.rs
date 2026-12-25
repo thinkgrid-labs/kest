@@ -99,7 +99,7 @@ fn examples_are_wrong_and_right_as_claimed() {
     let context = "import { user as save } from \"./context.js\";\nimport { data, id, names, parse, report, start, stop, \
                    text, users } from \"./context.js\";\nimport type { Config, User } from \"./context.js\";\n";
     let library = "export interface User { name: string }\nexport interface Config { port: number }\n\
-        export const user = async (): Promise<void> => {};\nexport const report = (error: unknown): void => { start(); };\n\
+        export declare const user: () => Promise<void>;\nexport const report = (error: unknown): void => { start(); };\n\
         export const start = (): void => {};\nexport const stop = (): void => {};\n\
         export const names: string[] = [];\nexport const id = \"1\";\nexport const text = \"{}\";\n\
         export const users = new Map<string, User>();\nexport const data: unknown = undefined;\n\
