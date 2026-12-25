@@ -60,6 +60,23 @@ impl Packages {
         if all { found.into_iter().collect() } else { Vec::new() }
     }
 
+    /// The functions that return every promise lost when nobody looks at what `callback` returns. Empty if one of them is
+    /// unknown.
+    pub(crate) fn origin_of_callback(
+        &mut self,
+        callback: P<Node>,
+        context: &mut RuleContext<'_>,
+    ) -> Vec<LibraryFunction> {
+        let mut found = BTreeSet::new();
+        if self.returned(callback, context, &mut found) { found.into_iter().collect() } else { Vec::new() }
+    }
+
+    /// The functions that return every promise lost when `value` is discarded. Empty if one of them is unknown.
+    pub(crate) fn origin_of_value(&mut self, value: P<Node>, context: &mut RuleContext<'_>) -> Vec<LibraryFunction> {
+        let mut found = BTreeSet::new();
+        if self.discarded(value, context, &mut found) { found.into_iter().collect() } else { Vec::new() }
+    }
+
     /// Adds the functions whose promises get lost when `value` is discarded. False if one of them is unknown.
     fn discarded(
         &mut self,
@@ -445,7 +462,7 @@ fn name_of(named: P<Type>) -> Option<P<Symbol>> {
 }
 
 /// What a name or `object.name` refers to.
-fn symbol_of(value: P<Node>, context: &mut RuleContext<'_>) -> Option<P<Symbol>> {
+pub(crate) fn symbol_of(value: P<Node>, context: &mut RuleContext<'_>) -> Option<P<Symbol>> {
     let name = if value.kind() == Kind::PropertyAccessExpression { value.name()? } else { value };
     if name.kind() != Kind::Identifier {
         return None;
@@ -498,7 +515,7 @@ fn plain_name(declaration: P<Node>) -> Option<&'static str> {
 }
 
 /// The directory of the package that holds `file`, and the name that the directory gives it.
-fn package_directory(file: &str) -> Option<(&str, &str)> {
+pub(crate) fn package_directory(file: &str) -> Option<(&str, &str)> {
     let start = file.rfind(NODE_MODULES)?.checked_add(NODE_MODULES.len())?;
     let inside = file.get(start..)?;
     let mut parts = inside.split('/');

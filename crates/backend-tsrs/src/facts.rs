@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use kest_core::{ExpectedError, Finding, FindingKind, LibraryFunction, LineIndex, Location};
+use kest_core::{ExpectedError, Finding, FindingKind, LibraryFunction, LineIndex, Location, Related, Role};
 use tsrs_ast::{CommentDirectiveKind, Kind, Node, SourceFile};
 use tsrs_checker::Checker;
 use tsrs_compiler::Program;
@@ -11,9 +11,11 @@ use tsrs_core::P;
 use tsrs_diagnostics::Category;
 use tsrs_lint::engine::Options as LintOptions;
 use tsrs_lint::payload::{ConfiguredRule, deserialize_payload};
+use tsrs_lint::protocol::Diagnostic;
 use tsrs_lint::rule::{RuleContext, trim_node_range, visit_lint_nodes};
 use tsrs_lint::utils::get_function_head_loc;
 
+use crate::behavior::{self, Span};
 use crate::gaps;
 use crate::promises::Packages;
 
@@ -27,7 +29,8 @@ pub(crate) const TYPE_AWARE_RULES: &str = r#"{"version":2,"configs":[{"file_path
     {"name":"no-unsafe-call"},
     {"name":"no-unsafe-member-access"},
     {"name":"no-unsafe-return"},
-    {"name":"no-unsafe-type-assertion"}
+    {"name":"no-unsafe-type-assertion"},
+    {"name":"return-await","options":"error-handling-correctness-only"}
 ]}]}"#;
 
 /// Reads the rule table above.
@@ -40,6 +43,7 @@ fn rule_kind(name: &str) -> Option<FindingKind> {
     match name {
         "no-floating-promises" => Some(FindingKind::UnhandledPromise),
         "no-misused-promises" => Some(FindingKind::MisusedPromise),
+        "return-await" => Some(FindingKind::EscapingPromise),
         "no-unsafe-type-assertion" => Some(FindingKind::UncheckedAssertion),
         "no-unsafe-argument"
         | "no-unsafe-assignment"
@@ -101,6 +105,14 @@ pub(crate) fn settle_expectations(findings: &mut Vec<Finding>, expectations: Vec
         }
     }
     met
+}
+
+/// What the type-aware rules say about some files.
+#[derive(Default)]
+pub(crate) struct Examined {
+    pub(crate) findings: Vec<Finding>,
+    /// The functions whose analysis ran out of its budget, each with its place.
+    pub(crate) unfinished: Vec<String>,
 }
 
 /// One file being examined.
@@ -197,11 +209,12 @@ impl FileFacts<'_> {
         program: &'static Program,
         checker: &mut Checker,
         configured: &[ConfiguredRule],
-    ) -> Result<Vec<Finding>, String> {
+    ) -> Result<Examined, String> {
         let mut reported = Vec::new();
         let mut packages = Packages::default();
-        // By position in `reported`.
-        let mut origins: BTreeMap<usize, Vec<LibraryFunction>> = BTreeMap::new();
+        // By position in `reported`, in this order.
+        let mut origins: Vec<(usize, Vec<LibraryFunction>)> = Vec::new();
+        let mut escapes = Vec::new();
         for config in configured {
             let mut rule = tsrs_lint::registry::create_rule(config)?;
             let mut context = RuleContext {
@@ -216,19 +229,27 @@ impl FileFacts<'_> {
             visit_lint_nodes(self.file, &mut |listener, node| {
                 let before = context.diagnostics.len();
                 gaps::visit(&config.name, &mut *rule, listener, node, &mut context);
-                if !matches!(rule_kind(&config.name), Some(FindingKind::UnhandledPromise | FindingKind::MisusedPromise))
-                {
+                let kind = rule_kind(&config.name);
+                if !matches!(
+                    kind,
+                    Some(FindingKind::UnhandledPromise | FindingKind::MisusedPromise | FindingKind::EscapingPromise)
+                ) {
                     return;
                 }
                 for index in before..context.diagnostics.len() {
                     let Some(diagnostic) = context.diagnostics.get(index).cloned() else { continue };
+                    if kind == Some(FindingKind::EscapingPromise) {
+                        escapes.extend(self.escape(&diagnostic, node, &mut context));
+                        continue;
+                    }
                     let origin = packages.origin(&diagnostic, node, &mut context);
                     if !origin.is_empty() {
-                        origins.insert(index, origin);
+                        origins.push((index, origin));
                     }
                 }
             });
         }
+        let mut origins = origins.into_iter().peekable();
         let mut findings = Vec::new();
         for (index, diagnostic) in reported.into_iter().enumerate() {
             // `x as any` is reported where `any` is written, and the result is followed as an `any` value.
@@ -237,12 +258,22 @@ impl FileFacts<'_> {
             }
             let name = diagnostic.rule.as_deref().unwrap_or_default();
             let kind = rule_kind(name).ok_or_else(|| format!("finding from an unknown rule `{name}`"))?;
+            if kind == FindingKind::EscapingPromise {
+                continue;
+            }
             let location = diagnostic.range.as_ref().and_then(|range| self.at(Some(range.pos), Some(range.end)));
             let finding = self.finding(kind, first_sentence(&diagnostic.message.description), location);
-            let promises_from = origins.remove(&index).unwrap_or_default();
+            let promises_from = origins.next_if(|&(at, _)| at == index).map_or_else(Vec::new, |(_, from)| from);
             findings.push(Finding { promises_from, ..finding });
         }
+        findings.extend(escapes);
+        let mut stored = Vec::new();
+        let mut callbacks = Vec::new();
         visit(self.file.as_node(), &mut |node| {
+            if behavior::is_candidate(node) {
+                stored.push(node);
+            }
+            callbacks.extend(gaps::returned_callback(node, checker));
             for (place, kind, message) in gaps::examine(node, checker) {
                 // A whole function is too much to mark, so its head stands for it, as in the reused rules.
                 let range = if place.kind() == Kind::MethodDeclaration {
@@ -253,10 +284,71 @@ impl FileFacts<'_> {
                 findings.push(self.finding(kind, message, self.at(Some(range.pos), Some(range.end))));
             }
         });
+        let mut context = RuleContext {
+            source_file: self.file,
+            program,
+            checker,
+            rule_name: "",
+            options: LintOptions::default(),
+            diagnostics: &mut Vec::new(),
+        };
+        for callback in callbacks {
+            let range = gaps::callback_range(self.file, callback);
+            let location = self.at(Some(range.pos), Some(range.end));
+            let finding = self.finding(FindingKind::MisusedPromise, gaps::RETURNED_CALLBACK, location);
+            let promises_from = packages.origin_of_callback(callback, &mut context);
+            findings.push(Finding { promises_from, ..finding });
+        }
+        let walked = behavior::examine(&stored, &mut packages, &mut context);
+        findings.extend(walked.losses.into_iter().map(|loss| {
+            let range = trim_node_range(self.file, loss.place);
+            let location = self.at(Some(range.pos), Some(range.end));
+            let related = loss.related.into_iter().filter_map(|(role, place)| self.related(role, place)).collect();
+            let finding = self.finding(FindingKind::UnguardedPromise, loss.message, location).with_related(related);
+            Finding { promises_from: loss.promises_from, ..finding }
+        }));
         for finding in &mut findings {
             finding.unresolved = is_about_unresolved(&finding.message);
         }
-        Ok(findings)
+        let unfinished = walked.unfinished.into_iter().map(|function| self.too_large(function)).collect();
+        Ok(Examined { findings, unfinished })
+    }
+
+    /// The finding for a promise returned past the error handling around it. The rule also has advice on style, which
+    /// is not a finding.
+    fn escape(&self, diagnostic: &Diagnostic, node: P<Node>, context: &mut RuleContext<'_>) -> Option<Finding> {
+        if diagnostic.message.id != "requiredPromiseAwait" {
+            return None;
+        }
+        let range = diagnostic.range.as_ref()?;
+        // `return ok ? load() : save()` is looked at one side at a time.
+        let mut value = if node.kind() == Kind::ReturnStatement { node.expression()? } else { node.body()? };
+        loop {
+            value = tsrs_ast::skip_parentheses(value);
+            if value.kind() != Kind::ConditionalExpression {
+                break;
+            }
+            let choice = value.as_conditional_expression();
+            let is_first = trim_node_range(self.file, choice.when_true).end >= range.end;
+            value = if is_first { choice.when_true } else { choice.when_false };
+        }
+        let (message, related) = behavior::escape(value, context)?;
+        let related = related.into_iter().filter_map(|(role, place)| self.related(role, place)).collect();
+        let location = self.at(Some(range.pos), Some(range.end));
+        Some(self.finding(FindingKind::EscapingPromise, message, location).with_related(related))
+    }
+
+    /// A further place of a finding, without the space before it.
+    fn related(&self, role: Role, place: Span) -> Option<Related> {
+        let start = tsrs_scanner::skip_trivia(self.file.text(), place.start).min(place.end);
+        Some(Related { location: self.at(Some(start), Some(place.end))?, role })
+    }
+
+    fn too_large(&self, function: P<Node>) -> String {
+        let range = trim_node_range(self.file, function);
+        let line = self.at(Some(range.pos), Some(range.pos)).map_or(1, |at| at.start.line);
+        let what = behavior::name_of_unit(function).map_or_else(|| "code".to_owned(), |name| format!("`{name}`"));
+        format!("{what} at {}:{line} is too large to follow its promises", self.name)
     }
 }
 
@@ -318,7 +410,7 @@ mod tests {
     #[test]
     fn every_configured_rule_exists_and_has_a_kind() {
         let rules = type_aware_rules().unwrap_or_default();
-        assert_eq!(rules.len(), 8);
+        assert_eq!(rules.len(), 9);
         for rule in &rules {
             assert!(tsrs_lint::registry::create_rule(rule).is_ok(), "{}", rule.name);
             assert!(rule_kind(&rule.name).is_some(), "{}", rule.name);

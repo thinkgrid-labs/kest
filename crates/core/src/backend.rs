@@ -6,11 +6,14 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use crate::diagnostic::Location;
+use crate::diagnostic::{Location, Related};
 use crate::policy::{EmitApproval, LockedFlag};
 
 /// Most findings kept for one project. Beyond it the result is marked as cut short and can never pass.
 pub const MAX_FINDINGS: usize = 50_000;
+
+/// Most further places kept for one finding. The rest is counted.
+pub const MAX_RELATED: usize = 4;
 
 /// Longest message kept, in characters. The compiler prints whole types, which hostile code can make very large.
 const MAX_MESSAGE_CHARS: usize = 4_000;
@@ -105,11 +108,13 @@ pub enum Check {
     Structure,
     /// Rules that need type information.
     TypeAware,
+    /// Rules that need the order in which a function runs.
+    Behavior,
 }
 
 impl Check {
     /// Every check; all are mandatory.
-    pub const ALL: [Self; 4] = [Self::Syntax, Self::Types, Self::Structure, Self::TypeAware];
+    pub const ALL: [Self; 5] = [Self::Syntax, Self::Types, Self::Structure, Self::TypeAware, Self::Behavior];
 }
 
 /// What a backend actually analyzed. A passing verdict requires all of it.
@@ -125,6 +130,8 @@ pub struct Coverage {
     pub foreign_sources: Vec<String>,
     /// Whether findings were dropped because there were more than [`MAX_FINDINGS`].
     pub truncated: bool,
+    /// Why a check is not in `completed` although it ran: each place where it gave up.
+    pub unfinished: Vec<String>,
 }
 
 /// A fact about the source, before policy.
@@ -146,6 +153,12 @@ pub struct Finding {
     /// the consequence of a compiler error elsewhere.
     #[serde(default)]
     pub unresolved: bool,
+    /// Further places that explain the finding, at most [`MAX_RELATED`], by position.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub related: Vec<Related>,
+    /// How many further places were left out.
+    #[serde(default)]
+    pub more_related: usize,
 }
 
 /// A function that an installed package declares, and how it was called.
@@ -172,6 +185,8 @@ impl Finding {
             context: String::new(),
             promises_from: Vec::new(),
             unresolved: false,
+            related: Vec::new(),
+            more_related: 0,
         }
     }
 
@@ -180,6 +195,23 @@ impl Finding {
     pub fn at(kind: FindingKind, message: impl Into<String>, location: Location, context: String) -> Self {
         Self { location: Some(location), context, ..Self::project(kind, message) }
     }
+
+    /// The same finding with the places that explain it.
+    #[must_use]
+    pub fn with_related(mut self, mut related: Vec<Related>) -> Self {
+        self.more_related = keep_first(&mut related);
+        self.related = related;
+        self
+    }
+}
+
+/// Sorts `related`, removes repeats and keeps the first [`MAX_RELATED`]. Returns how many were left out.
+pub(crate) fn keep_first(related: &mut Vec<Related>) -> usize {
+    related.sort();
+    related.dedup();
+    let more = related.len().saturating_sub(MAX_RELATED);
+    related.truncate(MAX_RELATED);
+    more
 }
 
 fn bounded(message: String) -> String {
@@ -210,6 +242,10 @@ pub enum FindingKind {
     UnhandledPromise,
     /// A promise in a place that ignores it.
     MisusedPromise,
+    /// A promise in a variable that gets no handler in time.
+    UnguardedPromise,
+    /// A promise returned past the `catch` or `finally` around it.
+    EscapingPromise,
     /// An error from the compiler, by its TypeScript code.
     Compiler(u32),
     /// A setting that contradicts a locked flag and was overridden.

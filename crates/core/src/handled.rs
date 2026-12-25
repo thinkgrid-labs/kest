@@ -163,7 +163,9 @@ impl AcceptedFunction {
 /// Accepts `diagnostic` if every promise in it comes from a function in `entries`, and notes that in `accepted`, which
 /// has one element for each entry.
 pub(crate) fn accept(entries: &[HandledPromise], accepted: &mut [AcceptedFunction], diagnostic: &Diagnostic) -> bool {
-    let is_promise_rule = [Rule::UnhandledPromise, Rule::MisusedPromise].iter().any(|r| r.code() == diagnostic.code);
+    let is_promise_rule = [Rule::UnhandledPromise, Rule::MisusedPromise, Rule::UnguardedPromise]
+        .iter()
+        .any(|rule| rule.code() == diagnostic.code);
     let Some(location) = diagnostic.location.as_ref().filter(|_| is_promise_rule) else { return false };
     let mut used = Vec::new();
     let mut all = !diagnostic.promises_from.is_empty();
@@ -263,7 +265,7 @@ mod tests {
             let diagnostic = Diagnostic::new(rule, String::new(), Some(location.clone()), None, "");
             let diagnostic = Diagnostic { promises_from: vec![function.clone()], ..diagnostic };
             let mut accepted = [AcceptedFunction::none(&entry)];
-            let expected = matches!(rule, Rule::UnhandledPromise | Rule::MisusedPromise);
+            let expected = matches!(rule, Rule::UnhandledPromise | Rule::MisusedPromise | Rule::UnguardedPromise);
             assert_eq!(accept(std::slice::from_ref(&entry), &mut accepted, &diagnostic), expected, "{}", rule.code());
             assert_eq!(accepted.iter().all(|entry| entry.unused().is_none()), expected, "{}", rule.code());
         }

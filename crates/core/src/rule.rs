@@ -30,6 +30,10 @@ pub enum Rule {
     UnhandledPromise,
     /// A promise where a plain value or a synchronous callback is expected.
     MisusedPromise,
+    /// A promise in a variable that gets no handler in time.
+    UnguardedPromise,
+    /// A promise returned past the `catch` or `finally` around it.
+    EscapingPromise,
     /// Code that can never run.
     UnreachableCode,
     /// A `case` that falls into the next one.
@@ -72,7 +76,7 @@ pub enum Acceptance {
 
 impl Rule {
     /// Every rule, in code order within each family.
-    pub const ALL: [Self; 24] = [
+    pub const ALL: [Self; 26] = [
         Self::ExplicitAny,
         Self::ImplicitAny,
         Self::UnsafeAny,
@@ -84,6 +88,8 @@ impl Rule {
         Self::FileSuppression,
         Self::UnhandledPromise,
         Self::MisusedPromise,
+        Self::UnguardedPromise,
+        Self::EscapingPromise,
         Self::UnreachableCode,
         Self::Fallthrough,
         Self::ReturnPath,
@@ -117,6 +123,8 @@ impl Rule {
             | Self::UncheckedAssertion
             | Self::UnhandledPromise
             | Self::MisusedPromise
+            | Self::UnguardedPromise
+            | Self::EscapingPromise
             | Self::UncoveredSource => Acceptance::Exception,
             Self::ImplicitAny
             | Self::NullSafety
@@ -152,6 +160,8 @@ impl Rule {
             Self::FileSuppression => "SUP002",
             Self::UnhandledPromise => "PRM001",
             Self::MisusedPromise => "PRM002",
+            Self::UnguardedPromise => "PRM003",
+            Self::EscapingPromise => "PRM004",
             Self::UnreachableCode => "FLW001",
             Self::Fallthrough => "FLW002",
             Self::ReturnPath => "RET001",
@@ -183,6 +193,8 @@ impl Rule {
             Self::FileSuppression => "file-suppression",
             Self::UnhandledPromise => "unhandled-promise",
             Self::MisusedPromise => "misused-promise",
+            Self::UnguardedPromise => "unguarded-promise",
+            Self::EscapingPromise => "escaping-promise",
             Self::UnreachableCode => "unreachable-code",
             Self::Fallthrough => "switch-fallthrough",
             Self::ReturnPath => "return-path",
@@ -242,6 +254,14 @@ impl Rule {
             Self::MisusedPromise => {
                 "The code here expects a plain value or a callback that finishes synchronously. A promise is always \
                  truthy, and its rejection has no handler."
+            }
+            Self::UnguardedPromise => {
+                "If the promise is rejected before anything handles it, Node.js ends the process, even if it is awaited \
+                 later inside a `try`. A browser reports an unhandled rejection."
+            }
+            Self::EscapingPromise => {
+                "`return` without `await` hands the promise to the caller. If it is rejected, the `catch` around it does \
+                 not run, and `finally` runs before the work is done."
             }
             Self::UnreachableCode => "This code can never run, so the program does not do what it appears to do.",
             Self::Fallthrough => {
@@ -312,6 +332,11 @@ impl Rule {
                 "`await` the promise before testing it. For a callback or event handler, pass a synchronous function \
                  that handles the rejection, as in `() => { save().catch(report); }`."
             }
+            Self::UnguardedPromise => {
+                "Wait for both together, as in `await Promise.all([a(), b()])`, or start this one only where it is \
+                 awaited. If some paths do not need it, start it after they have left."
+            }
+            Self::EscapingPromise => "Write `return await ...`.",
             Self::UnreachableCode => "Delete the code, or correct the condition or early exit before it.",
             Self::Fallthrough => {
                 "End the case with `break`, `return` or `throw`. To share a body, stack the empty `case` labels."
@@ -379,6 +404,14 @@ impl Rule {
             Self::MisusedPromise => (
                 "<button onClick={async () => { await save(); }} />",
                 "<button onClick={() => { save().catch(report); }} />",
+            ),
+            Self::UnguardedPromise => (
+                "async function both(): Promise<void> {\n  const first = save();\n  await save();\n  await first;\n}",
+                "async function both(): Promise<void> {\n  await Promise.all([save(), save()]);\n}",
+            ),
+            Self::EscapingPromise => (
+                "async function attempt(): Promise<void> {\n  try { return save(); } catch (error) { report(error); }\n}",
+                "async function attempt(): Promise<void> {\n  try { return await save(); } catch (error) { report(error); }\n}",
             ),
             Self::Fallthrough => (
                 "case \"a\":\n  start();\ncase \"b\":\n  stop();",
