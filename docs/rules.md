@@ -125,4 +125,6 @@ These are reported by design, and come up in many projects:
   `!`). Kest cannot see that they are filled. See [NestJS](adopting.md#nestjs).
 - `expect.any(...)` and similar matchers, whose type is `any` (ANY003)
 - An `async` function passed to `removeEventListener`, which never calls it (PRM002)
+- Middleware that returns a promise, passed to Express 4 by name, such as that of `express-jwt` (PRM002). Kest cannot see
+  whether it can fail, and it is a value, so it cannot be approved as a function. Accept the lines
 - `describe` and `it` of `node:test`, which return a promise (PRM001). Write `await it(...)`, or accept the line
