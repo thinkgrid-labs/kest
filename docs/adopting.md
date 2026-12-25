@@ -53,6 +53,82 @@ Some violations are right to keep. List them in `strict-exceptions.json`, beside
 Every field is required. There are no wildcards, no exceptions for a whole file, and no way to turn a rule off. Every
 run lists the exceptions it used. An entry that is expired or matches nothing fails the build.
 
+## 4. Name functions that handle their own failures
+
+Some libraries catch the failure of a promise themselves. React Query's `invalidateQueries` does: it stores the error in
+the query. PRM001 and PRM002 still report such calls, because the types do not show the difference. An exception for
+each line would be tedious, so you can approve the function instead:
+
+```json
+{
+  "version": 1,
+  "handledPromises": [
+    {
+      "package": "@tanstack/query-core",
+      "version": "5",
+      "function": "QueryClient.invalidateQueries",
+      "options": ["queryKey"],
+      "reason": "stores the failure in the query state",
+      "owner": "web team",
+      "expires": "2027-06-30"
+    }
+  ]
+}
+```
+
+Copy `package`, `function` and `options` from `promisesFrom` in `kest check --format json`. If `promisesFrom` is empty,
+Kest cannot tell what is called or with what, and the function cannot be approved for this call. See
+[When a call is still reported](#when-a-call-is-still-reported).
+
+**Read the function in the library first.** You are saying that no call with these options loses a failure, now or in
+later versions that the entry covers.
+
+- **`options`** lists what calls may set. Leave it out if they set nothing. Leave out every option that makes the function
+  fail: with the entry above, `invalidateQueries({ queryKey }, { throwOnError: true })` is reported. The value of a listed
+  option is not looked at.
+- **`version`**: `5` covers all of 5.x, `5.90` and `5.90.1` cover less. Below 1.0, name the minor version. A pre-release
+  needs its exact version. After an update outside the range, the entry stops working and the build fails.
+- **Settings made elsewhere** are not looked at, such as those of `new QueryClient({ ... })`. Neither is plain text or a
+  number, as in `navigate("/home")`. Do not approve a function that fails because of these.
+
+An entry covers one function in one package, everywhere in the project. It accepts only calls whose promise nobody waits
+for:
+
+| Code | With the entry above |
+|---|---|
+| `client.invalidateQueries({ queryKey })` | Accepted, also behind `void`, `&&` or `?:` |
+| `onClick={() => client.invalidateQueries()}` | Accepted |
+| `client.invalidateQueries({ queryKey, type: "all" })` | Reported: `type` is not listed |
+| `client.invalidateQueries(filters)` | Reported: the call does not show what `filters` holds |
+| `onClick={client.invalidateQueries}` | Reported: whoever calls it chooses the arguments |
+| `onClick={async () => { await client.invalidateQueries(); }}` | Reported: other code in the function can fail too |
+| `client.invalidateQueries().then(show)` | Reported: `show` can fail |
+| `ready ? client.invalidateQueries() : save()` | Reported, because of `save` |
+| `if (client.invalidateQueries())` | Reported: a promise is always true |
+
+**The object must come from the library**, and a type does not show that. `const client: QueryClient = new MyClient()` is
+your own code with the library's type on it. Kest follows the value to what made it:
+
+| Where `client` comes from | |
+|---|---|
+| `const client = useQueryClient()`, `const client = new QueryClient()` | The library |
+| `const { refetch } = useQuery(...)`, `const navigate = useNavigate()` | The library |
+| `const { refetch } = useUser()`, where `useUser` is your function that only returns `useQuery(...)` | The library |
+| A parameter, a class field, or a `let` | Unknown: anything can be passed or assigned |
+| `useQueryClient(mine)`, `useRef(mine).current` | Unknown: the library can hand back what it was given |
+| A package in the same repository | Your code |
+
+### When a call is still reported
+
+In this order:
+
+1. **Handle the failure.** `client.prefetchQuery(options).catch(report)` is always accepted and needs no approval.
+2. **Write the call so that it can be followed.** Put the options in the call instead of a variable. Use
+   `() => client.refetchQueries()` instead of `client.refetchQueries`. Get the client from `useQueryClient()` instead of a
+   parameter.
+3. **Accept the single line** with an entry under `exceptions`, as in step 3 above. It names the file and the line, and
+   ends when the line changes.
+
 ## Type tests
 
 Libraries often test that wrong code is rejected. Approve the file:

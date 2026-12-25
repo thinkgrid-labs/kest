@@ -1,10 +1,13 @@
 //! The result of one command, as people and programs read it. `schema/report.schema.json` describes the JSON form.
 
+use std::collections::BTreeSet;
+
 use serde::Serialize;
 
 use crate::backend::{BackendIdentity, ExpectedError};
 use crate::diagnostic::{Diagnostic, Severity};
-use crate::exceptions::{Accepted, Source};
+use crate::exceptions::{Acceptances, Accepted, Source};
+use crate::handled::AcceptedFunction;
 use crate::policy;
 
 /// Version of the JSON form. Raise it when a field is removed or changes meaning.
@@ -54,6 +57,9 @@ pub struct Policy {
     pub baseline: Option<String>,
     /// Whether source that no project includes fails the check.
     pub full_coverage_required: bool,
+    /// Whether the exceptions and the baseline were compared with approved copies. If not, anyone who can change the
+    /// project can have added them.
+    pub trusted: bool,
 }
 
 /// How far one project got.
@@ -140,6 +146,8 @@ pub struct Report {
     pub diagnostics: Vec<Diagnostic>,
     /// Every exception and baseline entry that was used.
     pub accepted: Vec<Accepted>,
+    /// Every function whose promises were left alone because it is approved to handle their failure.
+    pub handled_promises: Vec<AcceptedFunction>,
     /// Errors that approved type tests expected and got.
     pub expected_errors: Vec<ExpectedError>,
     /// The output of `build`.
@@ -172,6 +180,7 @@ impl Report {
             uncovered: Vec::new(),
             diagnostics: Vec::new(),
             accepted: Vec::new(),
+            handled_promises: Vec::new(),
             expected_errors: Vec::new(),
             output: Output::default(),
         }
@@ -179,8 +188,12 @@ impl Report {
 
     /// Adds diagnostics and used entries, and counts them.
     #[must_use]
-    pub fn with_results(mut self, diagnostics: Vec<Diagnostic>, mut accepted: Vec<Accepted>) -> Self {
+    pub fn with_results(mut self, diagnostics: Vec<Diagnostic>, accepted: Acceptances) -> Self {
+        let Acceptances { entries: mut accepted, mut functions } = accepted;
         accepted.retain(|entry| !entry.locations.is_empty());
+        functions.retain(|entry| !entry.locations.is_empty());
+        // One violation can involve several functions.
+        let left_alone = functions.iter().flat_map(|entry| &entry.locations).collect::<BTreeSet<_>>().len();
         let errors = diagnostics.iter().filter(|diagnostic| diagnostic.severity == Severity::Error).count();
         let used = |source| {
             accepted
@@ -191,11 +204,12 @@ impl Report {
         self.summary = Summary {
             errors,
             warnings: diagnostics.len().saturating_sub(errors),
-            excepted: used(Source::Exception),
+            excepted: used(Source::Exception).saturating_add(left_alone),
             baselined: used(Source::Baseline),
         };
         self.diagnostics = diagnostics;
         self.accepted = accepted;
+        self.handled_promises = functions;
         self
     }
 

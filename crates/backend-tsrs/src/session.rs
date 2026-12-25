@@ -389,7 +389,7 @@ impl TsrsSession {
 
 /// Whether a file belongs to an installed package. A package of the same repository that is only linked into
 /// `node_modules` does not: its sources are the project's own, whatever path they were found under.
-fn is_installed(program: &'static Program, file: P<SourceFile>) -> bool {
+pub(crate) fn is_installed(program: &'static Program, file: P<SourceFile>) -> bool {
     let name = file.file_name();
     if program.options().preserve_symlinks.is_true() {
         osvfs::fs().realpath(name).contains("/node_modules/")

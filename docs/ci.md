@@ -41,8 +41,9 @@ jobs:
           "$RUNNER_TEMP/kest" check --trusted .trusted --require-coverage --expect-policy <fingerprint>
 ```
 
-- `--trusted` fails on every exception, type test or baseline entry that the approved copy does not have. For a project
-  in a subdirectory, name the same subdirectory: `-p packages/app --trusted .trusted/packages/app`.
+- `--trusted` fails on every exception, approved function, type test or baseline entry that is not in the approved copy, or
+  that allows more than the entry there. For a project in a subdirectory, name the same subdirectory:
+  `-p packages/app --trusted .trusted/packages/app`.
 - `--require-coverage` fails when a source file belongs to no checked project. This catches `exclude` and renamed files.
 - `--expect-policy` fails on another policy version. `kest --version` prints the value.
 
@@ -52,7 +53,8 @@ run again. Removing entries needs no approval.
 
 ## Repository settings
 
-Without these, a pull request can simply delete the check.
+Without these, a pull request can simply delete the check. If your plan does not offer them, see
+[Without branch protection](#without-branch-protection).
 
 1. Protect the main branch: no direct pushes, and this check is required. Do not let administrators or bots skip it.
    Let only the policy owners push to `strict-policy`.
@@ -69,6 +71,35 @@ Without these, a pull request can simply delete the check.
 4. A workflow started by `pull_request` runs as the pull request wrote it. Rule 3 makes that visible to a reviewer. If
    your plan has it, use a ruleset with a required workflow from another repository, which the pull request cannot change.
 5. Build releases from the same checked commit, in CI, with `kest build`.
+
+## Without branch protection
+
+GitHub does not offer branch protection or rulesets for private repositories on its Free plan. Kest works the same there,
+and nothing in it needs a paid plan. What a passing result proves is different:
+
+| | Protected branches | No protection |
+|---|---|---|
+| Rules cannot be turned off by code, comments or settings | Yes | Yes |
+| Every exception is listed, with owner, reason and end date | Yes | Yes |
+| Exceptions are limited, expire, and fail when unused | Yes | Yes |
+| The person named as owner approved the exception | With `--trusted` | Only if the approved copy is out of the author's reach |
+| The check ran, and was not changed | Yes | **No.** Anyone who can push can remove it |
+
+Without protection, a green check means "the code passed", not "nobody could have got around the check". Against honest
+mistakes, also those of a coding agent, that is enough. Against someone who wants to get around it, it is not.
+
+To get more without a paid plan:
+
+- **Keep the approved copy where the author cannot write**, and run the check there yourself. A directory on your own
+  machine that no agent can write to will do: `kest check --trusted ~/kest-approved/my-project`. A branch of the same
+  repository will not, since everyone who can push can change it.
+- **Give coding agents no push access to the main branch**, for example by letting them work in a clone without
+  credentials and pushing yourself.
+- **Look at changes** to `.github/` and `strict-exceptions.json` before merging. `CODEOWNERS` marks them, but does not
+  block a merge.
+
+In the JSON report, `policy.trusted` says whether exceptions were compared with an approved copy. It cannot say who could
+write to that copy.
 
 ## Exit codes
 

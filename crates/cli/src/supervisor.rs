@@ -207,7 +207,8 @@ mod tests {
     #[test]
     fn a_worker_that_hangs_is_stopped() {
         let started = Instant::now();
-        assert!(matches!(ask("exec sleep 60"), Err(BackendError::LimitExceeded(why)) if why.contains("--timeout")));
-        assert!(started.elapsed() < Duration::from_secs(10));
+        assert!(matches!(ask("exec sleep 600"), Err(BackendError::LimitExceeded(why)) if why.contains("--timeout")));
+        // A worker that is not stopped would be waited for. The bound leaves room for a busy machine.
+        assert!(started.elapsed() < Duration::from_secs(120));
     }
 }

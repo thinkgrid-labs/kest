@@ -16,8 +16,8 @@ own codes, such as `TS2322`.
 | CST001 | `as T` that the compiler cannot verify | Exception or baseline |
 | SUP001 | `@ts-ignore`, `@ts-expect-error` | Baseline |
 | SUP002 | `@ts-nocheck` | Baseline |
-| PRM001 | A promise nobody waits for or handles, also behind `void` | Exception or baseline |
-| PRM002 | A promise where a plain value or a synchronous callback is expected | Exception or baseline |
+| PRM001 | A promise nobody waits for or handles, also behind `void` | Exception, [approved function](adopting.md#4-name-functions-that-handle-their-own-failures) or baseline |
+| PRM002 | A promise where a plain value or a synchronous callback is expected | Exception, approved function (callbacks only) or baseline |
 | FLW001 | Code that cannot run | Baseline |
 | FLW002 | A `case` that falls through | Baseline |
 | RET001 | A path that returns nothing | Baseline |
@@ -47,6 +47,13 @@ settings are the project's choice.
 ## Known gaps
 
 The tool does not make TypeScript sound. Type guards (`value is User`) and installed declaration files are believed.
+
+A call of an [approved function](adopting.md#4-name-functions-that-handle-their-own-failures) can still lose a failure if:
+
+- the project replaces a function of the library's object, as in `client.refetchQueries = mine`
+- the library hands back an object of the project that it got earlier, as `useQueryClient()` does with the `client` of
+  `QueryClientProvider`
+- the library was set up to fail, or fails because of plain text, a number or the value of an approved option
 
 These patterns are missed because of the compiler version in use:
 

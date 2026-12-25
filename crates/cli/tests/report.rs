@@ -69,6 +69,28 @@ fn every_report_matches_the_schema() {
     for args in [&["check", "-p", "missing"][..], &["nonsense"], &["check", "--memory", "64"], &["explain", "nope"]] {
         validate(&report(&project("valid/promises", "schema-error"), args).1, &schema, &schema, "error");
     }
+    // One with an entry in every list that says what was accepted.
+    let library = r#"{ "name": "lib", "version": "1.0.0", "types": "index.d.ts" }"#;
+    let code = "import { warm } from \"lib\";\nwarm();\nexport const a: any = 1;\n";
+    let directory = scratch("schema-accepted", &[("src/index.ts", code), ("node_modules/lib/package.json", library)]);
+    write(&directory, "node_modules/lib/index.d.ts", "export declare function warm(): Promise<void>;\n");
+    let (_, before) = report(&directory, &["check"]);
+    validate(&before, &schema, &schema, "with a function to approve");
+    let any = &before["diagnostics"].as_array().unwrap().iter().find(|one| one["code"] == "ANY001").unwrap();
+    let terms = serde_json::json!({ "reason": "tests the report", "owner": "o", "expires": kest_core::Date::today() });
+    let with = |mut entry: Value| {
+        entry.as_object_mut().unwrap().extend(terms.as_object().unwrap().clone());
+        entry
+    };
+    let any = with(
+        serde_json::json!({ "rule": "ANY001", "file": "src/index.ts", "count": 1, "fingerprint": any["fingerprint"] }),
+    );
+    let warm = with(serde_json::json!({ "package": "lib", "version": "1", "function": "warm" }));
+    let file = serde_json::json!({ "version": 1, "exceptions": [any], "handledPromises": [warm] });
+    write(&directory, "strict-exceptions.json", &file.to_string());
+    let (code, accepted) = report(&directory, &["check"]);
+    assert_eq!((code, &accepted["summary"]["excepted"]), (0, &2.into()), "{accepted:#}");
+    validate(&accepted, &schema, &schema, "with accepted violations");
 }
 
 /// The advice is only worth something if following it works.

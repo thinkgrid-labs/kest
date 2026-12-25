@@ -12,6 +12,7 @@ mod diagnostic;
 mod digest;
 pub mod exceptions;
 pub mod graph;
+mod handled;
 pub mod policy;
 mod render;
 mod report;
@@ -19,12 +20,13 @@ mod rule;
 
 pub use backend::{
     Analysis, Artifact, ArtifactSink, BackendError, BackendIdentity, Check, CompilerBackend, Coverage, DeclarationSink,
-    Description, ExpectedError, Finding, FindingKind, Input, MAX_FINDINGS, Mode, Mount, ProjectRequest,
-    ProvisionalDeclaration, Session,
+    Description, ExpectedError, Finding, FindingKind, Input, LibraryFunction, MAX_FINDINGS, Mode, Mount,
+    ProjectRequest, ProvisionalDeclaration, Session,
 };
 pub use date::Date;
 pub use diagnostic::{Diagnostic, LineIndex, Location, Position, Severity};
 pub use digest::{sha256, sha256_list};
+pub use handled::{AcceptedFunction, HandledPromise};
 pub use policy::{CommitApproval, EmitApproval, Verdict};
 pub use render::render_human;
 pub use report::{Output, OutputState, Policy, Project, ProjectStatus, Report, Status, Summary};

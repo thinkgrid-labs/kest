@@ -3,7 +3,7 @@
   "title": "Report of `kest` check, build and baseline, version 2",
   "description": "Printed by --format json. A consumer must check schemaVersion first, and must treat any status other than passed as a failure. Fields can be added without raising the version.",
   "type": "object",
-  "required": ["schemaVersion", "tool", "toolVersion", "backend", "policy", "command", "status", "strict", "error", "summary", "snapshot", "projects", "uncovered", "diagnostics", "accepted", "expectedErrors", "output"],
+  "required": ["schemaVersion", "tool", "toolVersion", "backend", "policy", "command", "status", "strict", "error", "summary", "snapshot", "projects", "uncovered", "diagnostics", "accepted", "handledPromises", "expectedErrors", "output"],
   "properties": {
     "schemaVersion": { "const": 2 },
     "tool": { "type": "string" },
@@ -20,14 +20,15 @@
     },
     "policy": {
       "type": "object",
-      "required": ["version", "fingerprint", "effectiveFingerprint", "exceptions", "baseline", "fullCoverageRequired"],
+      "required": ["version", "fingerprint", "effectiveFingerprint", "exceptions", "baseline", "fullCoverageRequired", "trusted"],
       "properties": {
         "version": { "type": "string" },
         "fingerprint": { "type": "string", "description": "SHA-256 of the built-in rules, locked settings and compiler version. The same for every project." },
         "effectiveFingerprint": { "type": "string", "description": "SHA-256 of everything that decided this result: the built-in policy, the exceptions file, the baseline if applied, and required coverage." },
         "exceptions": { "type": ["string", "null"], "description": "SHA-256 of strict-exceptions.json." },
         "baseline": { "type": ["string", "null"], "description": "SHA-256 of strict-baseline.json, if it was applied." },
-        "fullCoverageRequired": { "type": "boolean" }
+        "fullCoverageRequired": { "type": "boolean" },
+        "trusted": { "type": "boolean", "description": "Whether --trusted compared the exceptions and the baseline with approved copies. If not, anyone who can change the project can have added them." }
       }
     },
     "command": { "enum": ["check", "build", "baseline", null] },
@@ -63,7 +64,7 @@
       "type": "array",
       "items": {
         "type": "object",
-        "required": ["code", "rule", "severity", "message", "location", "explanation", "remediation", "compilerCode", "fingerprint"],
+        "required": ["code", "rule", "severity", "message", "location", "explanation", "remediation", "compilerCode", "fingerprint", "promisesFrom"],
         "properties": {
           "code": { "type": "string" },
           "rule": { "type": "string" },
@@ -73,7 +74,21 @@
           "explanation": { "type": "string" },
           "remediation": { "type": "string" },
           "compilerCode": { "type": ["string", "null"] },
-          "fingerprint": { "type": "string" }
+          "fingerprint": { "type": "string" },
+          "promisesFrom": {
+            "type": "array",
+            "description": "For a promise nobody waits for: the functions of installed packages that return the promises. Empty if even one promise comes from anywhere else, or if it is not certain what made it or what the function was called with.",
+            "items": {
+              "type": "object",
+              "required": ["package", "version", "function", "options"],
+              "properties": {
+                "package": { "type": "string" },
+                "version": { "type": "string" },
+                "function": { "type": "string" },
+                "options": { "type": "array", "items": { "type": "string" }, "description": "The options that the call sets." }
+              }
+            }
+          }
         }
       }
     },
@@ -89,6 +104,24 @@
           "file": { "type": "string" },
           "fingerprint": { "type": "string" },
           "allowed": { "type": "integer" },
+          "locations": { "type": "array", "items": { "$ref": "#/$defs/location" } },
+          "reason": { "type": "string" },
+          "owner": { "type": "string" },
+          "expires": { "type": "string" }
+        }
+      }
+    },
+    "handledPromises": {
+      "type": "array",
+      "description": "The approved functions whose promises were left alone, and where. These violations count as excepted.",
+      "items": {
+        "type": "object",
+        "required": ["package", "version", "function", "options", "locations", "reason", "owner", "expires"],
+        "properties": {
+          "package": { "type": "string" },
+          "version": { "type": "string", "description": "As approved, which can be the first numbers of the installed version." },
+          "function": { "type": "string" },
+          "options": { "type": "array", "items": { "type": "string" }, "description": "The options that calls may set." },
           "locations": { "type": "array", "items": { "$ref": "#/$defs/location" } },
           "reason": { "type": "string" },
           "owner": { "type": "string" },

@@ -21,6 +21,20 @@ pub fn render_human(report: &Report) -> String {
         let (rule, places, expires) = (printable(&entry.rule), places.join(", "), entry.terms.expires);
         line(&mut out, format_args!("accepted {rule} at {places}: {reason} (owner {owner}, until {expires})"));
     }
+    for entry in &report.handled_promises {
+        let places: Vec<String> =
+            entry.locations.iter().map(|at| format!("{}:{}", printable(&at.file), at.start.line)).collect();
+        let (package, version, function) = (&entry.package, &entry.version, &entry.function);
+        let (owner, reason) = (printable(&entry.terms.owner), printable(&entry.terms.reason));
+        let (places, expires) = (places.join(", "), entry.terms.expires);
+        line(
+            &mut out,
+            format_args!(
+                "accepted promises of `{function}` ({package} {version}) at {places}: {reason} (owner {owner}, until \
+                 {expires})"
+            ),
+        );
+    }
     for test in &report.expected_errors {
         let (file, line_number, code) = (printable(&test.file), test.line, &test.compiler_code);
         line(&mut out, format_args!("type test {file}:{line_number}: rejected with {code} as expected"));
@@ -53,6 +67,16 @@ fn render_outcome(out: &mut String, report: &Report) {
         counts.push(format!("{} accepted by the baseline", summary.baselined));
     }
     let counts = counts.join(", ");
+    let accepted = summary.excepted.saturating_add(summary.baselined) > 0;
+    // `baseline` records violations and approves nothing.
+    if accepted && !report.policy.trusted && report.command != Some("baseline") {
+        line(
+            out,
+            format_args!(
+                "note: exceptions were taken from the project itself; `--trusted` compares them with approved copies"
+            ),
+        );
+    }
     match report.status {
         Status::Passed => line(out, format_args!("passed: {counts}")),
         Status::Migration => {
@@ -135,13 +159,16 @@ mod tests {
     use super::*;
     use crate::backend::BackendIdentity;
     use crate::diagnostic::LineIndex;
+    use crate::exceptions::Acceptances;
     use crate::rule::Rule;
 
     fn render(text: &str, start: usize, end: usize) -> String {
         let location = LineIndex::new(text).location("a.ts", start, end);
         let diagnostic = Diagnostic::new(Rule::ExplicitAny, "msg".into(), Some(location), None, "");
         let backend = BackendIdentity { name: "b", version: "0", typescript_version: "0", rules: String::new() };
-        render_human(&Report::new("t", "0", backend, Status::Failed).with_results(vec![diagnostic], vec![]))
+        render_human(
+            &Report::new("t", "0", backend, Status::Failed).with_results(vec![diagnostic], Acceptances::default()),
+        )
     }
 
     #[test]

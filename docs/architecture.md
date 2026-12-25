@@ -41,6 +41,12 @@ kest (supervisor)
 4. **Referenced projects are checked, not trusted.** Declarations in their output directories are ignored. The
    application sees what the library's current source produces.
 5. **Source code cannot grant itself anything.** Comments and compiler settings do not turn a rule off.
+6. **The compiler side reports, the policy decides.** For a promise nobody handles, the backend only names the library
+   functions it comes from and the options they were called with, or nothing if it is not sure about every one. Whether
+   they are approved is decided with all other exceptions.
+7. **A type is not evidence of origin.** [promises.rs](../crates/backend-tsrs/src/promises.rs) follows a value to the
+   call or `new` that made it, through at most 16 names, members and calls, and gives up at anything it does not know.
+   It reads the code as written. It does not track what values flow where.
 
 ## Writing output
 

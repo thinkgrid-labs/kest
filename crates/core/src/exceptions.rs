@@ -10,6 +10,9 @@
 //!
 //! Every entry names one rule, one file, one fingerprint and a number of occurrences. An entry that matches less than
 //! it says is an error, so both files can only shrink.
+//!
+//! The exceptions file can also name functions of installed packages that handle the failure of their own promises:
+//! see [`HandledPromise`].
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -17,6 +20,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::date::Date;
 use crate::diagnostic::{Diagnostic, FINGERPRINT_LENGTH, Location, Position};
+use crate::handled::{self, AcceptedFunction, HandledPromise};
 use crate::rule::{Acceptance, Rule};
 
 /// Name of the exceptions file.
@@ -113,6 +117,8 @@ struct ExceptionsFormat {
     exceptions: Vec<ExceptionEntry>,
     #[serde(default)]
     type_tests: Vec<TypeTestEntry>,
+    #[serde(default)]
+    handled_promises: Vec<HandledPromiseEntry>,
 }
 
 #[derive(Deserialize)]
@@ -131,6 +137,19 @@ struct ExceptionEntry {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct TypeTestEntry {
     file: String,
+    reason: String,
+    owner: String,
+    expires: Date,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct HandledPromiseEntry {
+    package: String,
+    version: String,
+    function: String,
+    #[serde(default)]
+    options: Vec<String>,
     reason: String,
     owner: String,
     expires: Date,
@@ -165,6 +184,8 @@ pub struct Loaded {
     pub allowances: Vec<Allowance>,
     /// Approved type tests.
     pub type_tests: Vec<TypeTestApproval>,
+    /// Functions approved to handle the failure of their own promises.
+    pub handled_promises: Vec<HandledPromise>,
     /// Malformed and expired entries.
     pub problems: Vec<Diagnostic>,
     /// The terms of a baseline, which hold for all of its entries.
@@ -271,6 +292,21 @@ pub fn load_exceptions(text: &str, base: &str, today: Date) -> Loaded {
             }
         }
     }
+    for entry in format.handled_promises {
+        let HandledPromiseEntry { package, version, function, options, reason, owner, expires } = entry;
+        let name = format!("`{function}` of {package} {version}");
+        let entry = HandledPromise { package, version, function, options, terms: Terms { reason, owner, expires } };
+        if loaded.in_force(&entry.terms, today, EXCEPTIONS_FILE, &name) {
+            if let Err(problem) = entry.validate() {
+                loaded.problem(Rule::MalformedException, EXCEPTIONS_FILE, format_args!("{name}: {problem}"));
+            } else if loaded.handled_promises.iter().any(|other| other.overlaps(&entry)) {
+                let message = format_args!("{name}: another entry already approves this function");
+                loaded.problem(Rule::MalformedException, EXCEPTIONS_FILE, message);
+            } else {
+                loaded.handled_promises.push(entry);
+            }
+        }
+    }
     loaded
 }
 
@@ -337,6 +373,14 @@ pub fn unauthorized(current: &Loaded, trusted: &Loaded) -> Vec<Diagnostic> {
                 .push(report(format!("`{EXCEPTIONS_FILE}`: type test `{file}` is new or lasts longer than approved")));
         }
     }
+    for entry in &current.handled_promises {
+        if !trusted.handled_promises.iter().any(|other| other.contains(entry)) {
+            let HandledPromise { package, version, function, .. } = entry;
+            problems.push(report(format!(
+                "`{EXCEPTIONS_FILE}`: `{function}` of {package} {version} is new or wider than what was approved"
+            )));
+        }
+    }
     problems
 }
 
@@ -369,6 +413,7 @@ pub struct Ledger {
     /// Absolute directory that reported paths are relative to.
     working_directory: String,
     allowances: Vec<Allowance>,
+    handled_promises: Vec<HandledPromise>,
     /// Errors the project has without the policy. No baseline covers them.
     own_errors: BTreeSet<OwnError>,
 }
@@ -397,10 +442,15 @@ pub struct Accepted {
 }
 
 impl Ledger {
-    /// A ledger that accepts `allowances`. `working_directory` is the one that reported paths are relative to.
+    /// A ledger that accepts what `loaded` does. `working_directory` is the one that reported paths are relative to.
     #[must_use]
-    pub fn new(working_directory: &str, allowances: Vec<Allowance>) -> Self {
-        Self { working_directory: working_directory.to_owned(), allowances, own_errors: BTreeSet::new() }
+    pub fn new(working_directory: &str, loaded: &Loaded) -> Self {
+        Self {
+            working_directory: working_directory.to_owned(),
+            allowances: loaded.allowances.clone(),
+            handled_promises: loaded.handled_promises.clone(),
+            own_errors: BTreeSet::new(),
+        }
     }
 
     /// Whether any entry accepts an error of the compiler, which needs [`Ledger::exclude`] to be judged.
@@ -434,15 +484,20 @@ impl Ledger {
     }
 
     /// Splits `diagnostics` into those that stand and the entries that accepted the rest. Entries that accepted
-    /// nothing are included. Within one entry, the first occurrences in the file are the accepted ones.
+    /// nothing are included. Within one entry, the first occurrences in the file are the accepted ones. A finding that
+    /// approved functions explain needs no entry of its own, so one that it has counts as unused.
     #[must_use]
-    pub fn apply(&self, diagnostics: Vec<Diagnostic>) -> (Vec<Diagnostic>, Vec<Accepted>) {
+    pub fn apply(&self, diagnostics: Vec<Diagnostic>) -> (Vec<Diagnostic>, Acceptances) {
         let mut accepted: Vec<Accepted> = self.allowances.iter().map(Accepted::none).collect();
+        let mut functions: Vec<AcceptedFunction> = self.handled_promises.iter().map(AcceptedFunction::none).collect();
         let entries: BTreeMap<&Key, usize> =
             self.allowances.iter().enumerate().map(|(index, allowance)| (&allowance.key, index)).collect();
         let standing = diagnostics
             .into_iter()
             .filter(|diagnostic| {
+                if handled::accept(&self.handled_promises, &mut functions, diagnostic) {
+                    return false;
+                }
                 let entry = self.key(diagnostic).and_then(|key| entries.get(&key)).and_then(|&at| accepted.get_mut(at));
                 match (entry, &diagnostic.location) {
                     (Some(entry), Some(location)) if entry.locations.len() < entry.allowed => {
@@ -453,7 +508,7 @@ impl Ledger {
                 }
             })
             .collect();
-        (standing, accepted)
+        (standing, Acceptances { entries: accepted, functions })
     }
 
     /// A baseline that accepts everything in `diagnostics` that a baseline may accept, and the diagnostics it may not.
@@ -479,6 +534,23 @@ impl Ledger {
             count,
         });
         (Baseline::new(terms, entries.collect()), refused)
+    }
+}
+
+/// Everything that was accepted in one run, by entry.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Acceptances {
+    /// Exceptions and baseline entries for single violations.
+    pub entries: Vec<Accepted>,
+    /// Functions approved to handle the failure of their own promises.
+    pub functions: Vec<AcceptedFunction>,
+}
+
+impl Acceptances {
+    /// The problems with entries that accept more than exists.
+    pub fn unused(&self) -> impl Iterator<Item = Diagnostic> {
+        let entries = self.entries.iter().filter_map(Accepted::unused);
+        entries.chain(self.functions.iter().filter_map(AcceptedFunction::unused))
     }
 }
 
@@ -573,7 +645,7 @@ mod tests {
     }
 
     fn baseline_of(diagnostics: &[Diagnostic]) -> Loaded {
-        let ledger = Ledger::new("/p", vec![]);
+        let ledger = Ledger::new("/p", &Loaded::default());
         let (baseline, refused) = ledger.baseline(diagnostics.to_vec(), "/p", terms(today()));
         assert_eq!(refused, []);
         load_baseline(&baseline.to_json().unwrap_or_default(), "/p", today())
@@ -603,14 +675,14 @@ mod tests {
         let old = [violation(Rule::ExplicitAny, None, "a: any", 0), violation(Rule::ExplicitAny, None, "a: any", 5)];
         let loaded = baseline_of(&old);
         assert_eq!((loaded.allowances.len(), loaded.problems.len()), (1, 0));
-        let ledger = Ledger::new("/p", loaded.allowances);
+        let ledger = Ledger::new("/p", &loaded);
 
         // Moved to other lines: still the same violations.
         let moved =
             vec![violation(Rule::ExplicitAny, None, "  a:  any", 9), violation(Rule::ExplicitAny, None, "a: any", 7)];
         let (standing, accepted) = ledger.apply(moved.clone());
         assert_eq!(standing, []);
-        assert_eq!(accepted.iter().filter_map(Accepted::unused).count(), 0);
+        assert_eq!(accepted.unused().count(), 0);
 
         // One more of the same, another line, and another rule on the same line all stand.
         for new in [
@@ -627,16 +699,16 @@ mod tests {
     fn a_fixed_violation_makes_its_entry_an_error() {
         let one = violation(Rule::ExplicitAny, None, "a: any", 0);
         let loaded = baseline_of(&[one.clone(), violation(Rule::ExplicitAny, None, "a: any", 1)]);
-        let (_, accepted) = Ledger::new("/p", loaded.allowances).apply(vec![one]);
-        let unused: Vec<_> = accepted.iter().filter_map(Accepted::unused).collect();
+        let (_, accepted) = Ledger::new("/p", &loaded).apply(vec![one]);
+        let unused: Vec<_> = accepted.unused().collect();
         assert!(matches!(&unused[..], [one] if one.code == "EXC003" && one.message.contains("accepts 2, but 1 found")));
-        assert_eq!(Baseline::shrunk(terms(today()), &accepted).total(), 1);
+        assert_eq!(Baseline::shrunk(terms(today()), &accepted.entries).total(), 1);
     }
 
     #[test]
     fn the_projects_own_compiler_errors_are_never_accepted() {
         let error = violation(Rule::CompilerError, Some(2322), "x", 3);
-        let mut ledger = Ledger::new("/p", baseline_of(std::slice::from_ref(&error)).allowances);
+        let mut ledger = Ledger::new("/p", &baseline_of(std::slice::from_ref(&error)));
         assert!(ledger.covers_compiler_errors());
         assert_eq!(ledger.apply(vec![error.clone()]).0, []);
         ledger.exclude(error.location.clone());
@@ -650,8 +722,11 @@ mod tests {
             let code = format!("\"{}\"", rule.code());
             let loaded = exception(&[("rule", &code)]);
             assert_eq!(loaded.allowances.len(), usize::from(rule.acceptance() == Acceptance::Exception), "{code}");
-            let (_, refused) =
-                Ledger::new("/p", vec![]).baseline(vec![violation(rule, None, "x", 0)], "/p", terms(today()));
+            let (_, refused) = Ledger::new("/p", &Loaded::default()).baseline(
+                vec![violation(rule, None, "x", 0)],
+                "/p",
+                terms(today()),
+            );
             assert_eq!(refused.len(), usize::from(rule.acceptance() == Acceptance::Never), "{code}");
         }
     }

@@ -1,0 +1,64 @@
+# Vision and roadmap
+
+## Vision
+
+**Kest finds JavaScript and TypeScript that is demonstrably dangerous, also where every type is correct, and does not
+let it into a build.**
+
+A type checker answers one question: do the types fit together? Much code that fails in production passes that test. An
+unhandled rejection can end a Node.js process, and `void save()` that loses an error is well typed. So is a shell command
+built from user input.
+
+Coding agents make this matter more. They write code that compiles, quickly and in large amounts, and "it compiles" is
+then taken for "it works".
+
+What stays the same, whatever Kest learns to find:
+
+1. **Demonstrable.** A finding points at the code and says what goes wrong and when. A suspicion is not an error. Where
+   Kest cannot tell, it does not claim that the code is safe.
+2. **Mandatory.** Code, comments and settings cannot switch a rule off. Exceptions are narrow, listed, owned and end.
+3. **Deterministic.** The same input gives the same result. No AI model is involved.
+4. **Small.** Kest stays fast and light enough to run on every change.
+
+**What it will not be.** Not a proof that a program is correct or secure, not a replacement for tests, review or a
+security audit, and not a collection of style rules.
+
+## Roadmap
+
+| Milestone | Goal | Status |
+|---|---|---|
+| M1 | Mandatory type strictness, verified builds, exceptions and baselines | Done |
+| M2 | Make strictness practical in real projects, without weakening it. First step: approved promise functions | In progress |
+| M3 | Behavioral and runtime safety analysis | Approved, not started |
+| M4 | Security-oriented static analysis | Approved, not started |
+
+There are no dates. Nothing from M3 or M4 is in Kest today. The examples below show the direction. Which rules are built
+is decided at the start of each milestone.
+
+### M3: behavioral and runtime safety
+
+Code whose types are right and whose behavior is wrong. For example:
+
+- Errors that are caught and dropped
+- Timers, listeners and connections that are never released
+- State that is changed on both sides of an `await` in a way that loses an update
+- Loops and recursion that cannot end
+
+### M4: security
+
+Code that is dangerous when someone means harm. For example:
+
+- Text from outside that reaches a shell, a database query, `eval` or HTML
+- Secrets written in source
+- Weak randomness or cryptography where a secret is made
+- Paths and addresses taken from a request without a check
+
+### What a new rule has to show
+
+A rule in M3 or M4 is mandatory like all others, so a wrong one costs every user. Before it is added:
+
+- It finds the problem in real projects, not only in made-up examples.
+- Its false alarms on those projects are counted and published.
+- The message explains the danger and a fix that works.
+- Its cost in time and memory is measured.
+- What it misses is written down in [rules.md](rules.md#known-gaps).
