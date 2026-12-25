@@ -1,0 +1,4 @@
+error FLW001 src/index.ts:3:3 TS7027
+error FLW002 src/index.ts:8:5 TS7029
+error RET001 src/index.ts:18:17 TS7030
+error RET001 src/index.ts:23:31 TS2366

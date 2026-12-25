@@ -1,0 +1,209 @@
+//! The result of one command, as people and programs read it. `schema/report.schema.json` describes the JSON form.
+
+use serde::Serialize;
+
+use crate::backend::{BackendIdentity, ExpectedError};
+use crate::diagnostic::{Diagnostic, Severity};
+use crate::exceptions::{Accepted, Source};
+use crate::policy;
+
+/// Version of the JSON form. Raise it when a field is removed or changes meaning.
+pub const SCHEMA_VERSION: u32 = 2;
+
+/// How a command ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Status {
+    /// Every mandatory check ran and passed.
+    Passed,
+    /// Every mandatory check ran, and what stands in the way of a pass is recorded in a migration baseline.
+    Migration,
+    /// The project breaks the policy.
+    Failed,
+    /// The toolchain could not reach a verdict. Never treat this as a pass.
+    Error,
+}
+
+/// Totals of a report.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct Summary {
+    /// Diagnostics that fail the check.
+    pub errors: usize,
+    /// Diagnostics that do not.
+    pub warnings: usize,
+    /// Violations accepted by the exceptions file.
+    pub excepted: usize,
+    /// Violations accepted by the migration baseline.
+    pub baselined: usize,
+}
+
+/// Which policy was applied.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Policy {
+    /// Version of the rule set.
+    pub version: &'static str,
+    /// Identifies the built-in rules, locked flags and compiler.
+    pub fingerprint: String,
+    /// Identifies everything that decided this result: the built-in policy, the exceptions, the baseline if applied,
+    /// and whether full coverage was required.
+    pub effective_fingerprint: String,
+    /// Digest of the exceptions file, if there is one.
+    pub exceptions: Option<String>,
+    /// Digest of the migration baseline, if one was applied.
+    pub baseline: Option<String>,
+    /// Whether source that no project includes fails the check.
+    pub full_coverage_required: bool,
+}
+
+/// How far one project got.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ProjectStatus {
+    /// Every check ran and nothing stands.
+    Passed,
+    /// It has errors.
+    Failed,
+    /// It could not be analyzed, because a project it references could not.
+    Blocked,
+    /// It has no sources of its own and only references others.
+    Solution,
+}
+
+/// One project of the run.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Project {
+    /// Its config file.
+    pub config: String,
+    /// How far it got.
+    pub status: ProjectStatus,
+    /// Source files checked.
+    pub files: usize,
+    /// Config files of the projects it references.
+    pub references: Vec<String>,
+}
+
+/// What is known about the files on disk.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum OutputState {
+    /// The files are exactly what this run verified.
+    Current,
+    /// The files are from an earlier build. This run did not replace them.
+    Stale,
+    /// Writing was interrupted, so old and new files may be mixed.
+    Incomplete,
+}
+
+/// The output of `build`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct Output {
+    /// Absent when no build has written anything.
+    pub state: Option<OutputState>,
+    /// Files written by this run.
+    pub written: Vec<String>,
+    /// Files an earlier build wrote that this one no longer produces. They are still on disk.
+    pub orphaned: Vec<String>,
+}
+
+/// The machine-readable report.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Report {
+    /// Version of this format.
+    pub schema_version: u32,
+    /// Name of the tool.
+    pub tool: String,
+    /// Version of the tool.
+    pub tool_version: String,
+    /// The compiler used.
+    pub backend: BackendIdentity,
+    /// The policy applied.
+    pub policy: Policy,
+    /// The command; absent when the command line was not understood.
+    pub command: Option<&'static str>,
+    /// How it ended.
+    pub status: Status,
+    /// Whether the project passed with nothing accepted: no exception and no baseline.
+    pub strict: bool,
+    /// Why no verdict was reached, when `status` is `error`.
+    pub error: Option<String>,
+    /// Totals.
+    pub summary: Summary,
+    /// Identifies the sources and configuration that were verified; absent when not all were.
+    pub snapshot: Option<String>,
+    /// Every project, in the order it was verified.
+    pub projects: Vec<Project>,
+    /// Sources near the project that no checked project includes.
+    pub uncovered: Vec<String>,
+    /// Every diagnostic, by file and position.
+    pub diagnostics: Vec<Diagnostic>,
+    /// Every exception and baseline entry that was used.
+    pub accepted: Vec<Accepted>,
+    /// Errors that approved type tests expected and got.
+    pub expected_errors: Vec<ExpectedError>,
+    /// The output of `build`.
+    pub output: Output,
+}
+
+impl Report {
+    /// An empty report with the given status.
+    #[must_use]
+    pub fn new(tool: &str, tool_version: &str, backend: BackendIdentity, status: Status) -> Self {
+        let fingerprint = policy::fingerprint(&backend);
+        Self {
+            schema_version: SCHEMA_VERSION,
+            tool: tool.to_owned(),
+            tool_version: tool_version.to_owned(),
+            backend,
+            policy: Policy {
+                version: policy::VERSION,
+                effective_fingerprint: fingerprint.clone(),
+                fingerprint,
+                ..Policy::default()
+            },
+            command: None,
+            status,
+            strict: false,
+            error: None,
+            summary: Summary::default(),
+            snapshot: None,
+            projects: Vec::new(),
+            uncovered: Vec::new(),
+            diagnostics: Vec::new(),
+            accepted: Vec::new(),
+            expected_errors: Vec::new(),
+            output: Output::default(),
+        }
+    }
+
+    /// Adds diagnostics and used entries, and counts them.
+    #[must_use]
+    pub fn with_results(mut self, diagnostics: Vec<Diagnostic>, mut accepted: Vec<Accepted>) -> Self {
+        accepted.retain(|entry| !entry.locations.is_empty());
+        let errors = diagnostics.iter().filter(|diagnostic| diagnostic.severity == Severity::Error).count();
+        let used = |source| {
+            accepted
+                .iter()
+                .filter(|entry| entry.source == source)
+                .fold(0_usize, |total, entry| total.saturating_add(entry.locations.len()))
+        };
+        self.summary = Summary {
+            errors,
+            warnings: diagnostics.len().saturating_sub(errors),
+            excepted: used(Source::Exception),
+            baselined: used(Source::Baseline),
+        };
+        self.diagnostics = diagnostics;
+        self.accepted = accepted;
+        self
+    }
+
+    /// The report as indented JSON.
+    ///
+    /// # Errors
+    /// When serialization fails.
+    pub fn to_json(&self) -> Result<String, serde_json::Error> {
+        serde_json::to_string_pretty(self)
+    }
+}

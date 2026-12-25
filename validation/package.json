@@ -1,0 +1,12 @@
+{
+  "name": "validation-tools",
+  "private": true,
+  "description": "The compilers and linters that validation/*.mjs compares with, pinned to exact versions",
+  "devDependencies": {
+    "@types/node": "22.20.8",
+    "oxlint": "1.99.0",
+    "oxlint-tsgolint": "7.1.2000",
+    "tsrs": "7.1.0",
+    "typescript": "7.1.2"
+  }
+}

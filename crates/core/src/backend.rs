@@ -1,0 +1,333 @@
+//! What the policy needs from a compiler.
+
+use std::collections::BTreeSet;
+use std::fmt;
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+
+use crate::diagnostic::Location;
+use crate::policy::{EmitApproval, LockedFlag};
+
+/// Most findings kept for one project. Beyond it the result is marked as cut short and can never pass.
+pub const MAX_FINDINGS: usize = 50_000;
+
+/// Longest message kept, in characters. The compiler prints whole types, which hostile code can make very large.
+const MAX_MESSAGE_CHARS: usize = 4_000;
+
+/// The compiler behind a report.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackendIdentity {
+    /// Name of the backend.
+    pub name: &'static str,
+    /// Version of the backend.
+    pub version: &'static str,
+    /// The TypeScript release whose behavior it implements.
+    pub typescript_version: &'static str,
+    /// Digest of the settings the backend's own rules run with.
+    pub rules: String,
+}
+
+/// Which options a project is analyzed under.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Mode {
+    /// The mandatory policy. The only mode a verdict can come from.
+    Enforced,
+    /// The project's own options and suppressions, as `tsc` would run. Used while migrating, to tell the errors a
+    /// project already had from those the policy adds. Reports compiler errors only.
+    AsConfigured,
+}
+
+/// A generated declaration that stands in for a referenced project.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Mount {
+    /// Where the compiler will look for it.
+    pub path: String,
+    /// The file that holds its text.
+    pub staged: PathBuf,
+    /// Digest of the text.
+    pub sha256: String,
+}
+
+/// The project to analyze.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ProjectRequest {
+    /// Absolute working directory; reported paths are relative to it.
+    pub working_directory: PathBuf,
+    /// Absolute path of the `tsconfig.json`.
+    pub config_file: PathBuf,
+    /// Which options apply.
+    pub mode: Mode,
+    /// Declarations of the projects this one references.
+    pub mounts: Vec<Mount>,
+    /// Output directories of referenced projects. Declarations found there on disk are left over from an earlier
+    /// build, so only mounted ones are visible.
+    pub masked: Vec<String>,
+    /// Absolute paths of the files approved as type tests.
+    pub type_tests: Vec<String>,
+}
+
+/// A project's configuration, read without loading its sources.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Description {
+    /// Absolute paths of the referenced configs, in the order written.
+    pub references: Vec<String>,
+    /// How many source files the config names itself.
+    pub root_files: usize,
+    /// Whether the project turns output off.
+    pub no_emit: bool,
+    /// Directories that only this project writes to.
+    pub output_directories: Vec<String>,
+    /// Problems in the configuration.
+    pub findings: Vec<Finding>,
+    /// Every file read.
+    pub inputs: Vec<Input>,
+}
+
+/// A file that influenced the result.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct Input {
+    /// Absolute path.
+    pub path: String,
+    /// Digest of the text the compiler saw.
+    pub sha256: String,
+}
+
+/// A kind of analysis the policy requires.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum Check {
+    /// Parsing.
+    Syntax,
+    /// The compiler's own type checking, with every locked flag in force and no suppression honored.
+    Types,
+    /// Rules that need the syntax tree only.
+    Structure,
+    /// Rules that need type information.
+    TypeAware,
+}
+
+impl Check {
+    /// Every check; all are mandatory.
+    pub const ALL: [Self; 4] = [Self::Syntax, Self::Types, Self::Structure, Self::TypeAware];
+}
+
+/// What a backend actually analyzed. A passing verdict requires all of it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Coverage {
+    /// Checks that ran to the end over every project file.
+    pub completed: BTreeSet<Check>,
+    /// Absolute paths of the sources that belong to the project, not to a dependency or the standard library.
+    pub project_files: Vec<String>,
+    /// Absolute paths of TypeScript sources taken from installed packages. They are not checked, and packages normally
+    /// ship compiled code, so source there may be the project's own, moved out of sight.
+    pub foreign_sources: Vec<String>,
+    /// Whether findings were dropped because there were more than [`MAX_FINDINGS`].
+    pub truncated: bool,
+}
+
+/// A fact about the source, before policy.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct Finding {
+    /// Where; absent for the project as a whole.
+    pub location: Option<Location>,
+    /// What was found.
+    pub kind: FindingKind,
+    /// What is wrong here, in one sentence.
+    pub message: String,
+    /// Digest of the source line, from [`crate::LineIndex::context`]; empty when there is none.
+    pub context: String,
+}
+
+impl Finding {
+    /// A finding about the project as a whole.
+    #[must_use]
+    pub fn project(kind: FindingKind, message: impl Into<String>) -> Self {
+        Self { location: None, kind, message: bounded(message.into()), context: String::new() }
+    }
+
+    /// A finding at a place in the source.
+    #[must_use]
+    pub fn at(kind: FindingKind, message: impl Into<String>, location: Location, context: String) -> Self {
+        Self { location: Some(location), kind, message: bounded(message.into()), context }
+    }
+}
+
+fn bounded(message: String) -> String {
+    match message.char_indices().nth(MAX_MESSAGE_CHARS) {
+        Some((end, _)) => message.get(..end).unwrap_or_default().to_owned() + "...",
+        None => message,
+    }
+}
+
+/// The facts a backend reports.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum FindingKind {
+    /// The `any` keyword.
+    ExplicitAny,
+    /// An `any` value used as if it were typed.
+    UnsafeAny,
+    /// A postfix `!`.
+    NonNullAssertion,
+    /// A `!` on a declaration.
+    DefiniteAssignment,
+    /// An assertion the types do not support.
+    UncheckedAssertion,
+    /// `@ts-ignore` or `@ts-expect-error`.
+    LineSuppression,
+    /// `@ts-nocheck`.
+    FileSuppression,
+    /// A promise with no handler.
+    UnhandledPromise,
+    /// A promise in a place that ignores it.
+    MisusedPromise,
+    /// An error from the compiler, by its TypeScript code.
+    Compiler(u32),
+    /// A setting that contradicts a locked flag and was overridden.
+    WeakenedSetting,
+    /// A setting that has no effect here.
+    IgnoredSetting,
+    /// A project the backend cannot verify.
+    UnsupportedProject,
+    /// An approved type test that does not hold, or is used as something else.
+    TypeTest,
+}
+
+/// Everything a backend found, and how much it looked at.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Analysis {
+    /// The facts, in any order.
+    pub findings: Vec<Finding>,
+    /// What was analyzed.
+    pub coverage: Coverage,
+    /// Errors that approved type tests expected and got.
+    pub expected_errors: Vec<ExpectedError>,
+}
+
+/// An error that an approved type test expected and got.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExpectedError {
+    /// The file, as reported in locations.
+    pub file: String,
+    /// Line of the directive.
+    pub line: usize,
+    /// The TypeScript code.
+    pub compiler_code: String,
+}
+
+/// One output file of a verified project.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Artifact<'a> {
+    /// Absolute path of the destination.
+    pub path: &'a str,
+    /// Contents.
+    pub text: &'a str,
+}
+
+/// A declaration generated so that dependent projects can be analyzed. The project may have failed, so this must never
+/// be written as output; it is a type of its own to keep the two apart.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProvisionalDeclaration<'a> {
+    /// Absolute path at which dependents look for it.
+    pub path: &'a str,
+    /// Contents.
+    pub text: &'a str,
+}
+
+/// Receives output files, from several threads and in any order.
+pub type ArtifactSink<'a> = &'a (dyn Fn(Artifact<'_>) -> Result<(), String> + Sync);
+
+/// Receives declarations for analysis, from several threads and in any order.
+pub type DeclarationSink<'a> = &'a (dyn Fn(ProvisionalDeclaration<'_>) -> Result<(), String> + Sync);
+
+/// Why a backend could not do its work. Never a property of the user's code: that is a [`Finding`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum BackendError {
+    /// The backend refuses to run in this environment.
+    Unavailable(String),
+    /// The backend failed part-way.
+    Failed(String),
+    /// The backend finished without doing every mandatory check.
+    Incomplete(Vec<Check>),
+    /// A resource limit was reached.
+    LimitExceeded(String),
+}
+
+impl BackendError {
+    /// The same error, naming the project it happened in.
+    #[must_use]
+    pub fn in_project(self, config: &str) -> Self {
+        match self {
+            Self::Unavailable(_) => self,
+            Self::Failed(reason) => Self::Failed(format!("`{config}`: {reason}")),
+            Self::Incomplete(missing) => {
+                Self::Failed(format!("`{config}`: mandatory analysis was not completed: {missing:?}"))
+            }
+            Self::LimitExceeded(reason) => Self::LimitExceeded(format!("`{config}`: {reason}")),
+        }
+    }
+}
+
+impl fmt::Display for BackendError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unavailable(reason) => write!(f, "compiler backend unavailable: {reason}"),
+            Self::Failed(reason) => write!(f, "compiler backend failed: {reason}"),
+            Self::Incomplete(missing) => {
+                write!(f, "compiler backend did not complete mandatory analysis: {missing:?}")
+            }
+            Self::LimitExceeded(reason) => write!(f, "limit exceeded: {reason}"),
+        }
+    }
+}
+
+impl std::error::Error for BackendError {}
+
+/// A compiler that can analyze a project under a locked policy.
+pub trait CompilerBackend {
+    /// Which compiler this is.
+    fn identity(&self) -> BackendIdentity;
+
+    /// Reads a project's configuration without loading its sources.
+    ///
+    /// # Errors
+    /// When the backend cannot run at all. Problems in the configuration are findings of the description.
+    fn describe(&self, request: &ProjectRequest) -> Result<Description, BackendError>;
+
+    /// Loads the project with every flag in `locked` forced to its required value, unless the request asks for the
+    /// project's own options.
+    ///
+    /// # Errors
+    /// When the backend cannot run at all. Problems in the project are findings of the session.
+    fn open(&self, request: &ProjectRequest, locked: &[LockedFlag]) -> Result<Box<dyn Session>, BackendError>;
+}
+
+/// One loaded project.
+pub trait Session {
+    /// Runs every [`Check`].
+    ///
+    /// # Errors
+    /// When analysis could not finish.
+    fn analyze(&mut self) -> Result<Analysis, BackendError>;
+
+    /// Compiles the sources that were analyzed. The approval proves that the policy passed; writing the files is the
+    /// caller's job.
+    ///
+    /// # Errors
+    /// When compilation fails.
+    fn emit(&mut self, approval: &EmitApproval, sink: ArtifactSink<'_>) -> Result<(), BackendError>;
+
+    /// Generates declarations for the analysis of dependent projects.
+    ///
+    /// # Errors
+    /// When they cannot be generated, for example because of a syntax error.
+    fn declare(&mut self, sink: DeclarationSink<'_>) -> Result<(), BackendError>;
+
+    /// Every file read so far.
+    ///
+    /// # Errors
+    /// When a file changed while the project was being processed, so that no single version was verified.
+    fn inputs(&self) -> Result<Vec<Input>, BackendError>;
+}

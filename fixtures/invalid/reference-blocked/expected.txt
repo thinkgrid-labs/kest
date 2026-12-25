@@ -1,0 +1,1 @@
+error TSC001 base/src/index.ts:1:18 TS1109

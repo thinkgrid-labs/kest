@@ -1,0 +1,134 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Report of `kest` check, build and baseline, version 2",
+  "description": "Printed by --format json. A consumer must check schemaVersion first, and must treat any status other than passed as a failure. Fields can be added without raising the version.",
+  "type": "object",
+  "required": ["schemaVersion", "tool", "toolVersion", "backend", "policy", "command", "status", "strict", "error", "summary", "snapshot", "projects", "uncovered", "diagnostics", "accepted", "expectedErrors", "output"],
+  "properties": {
+    "schemaVersion": { "const": 2 },
+    "tool": { "type": "string" },
+    "toolVersion": { "type": "string" },
+    "backend": {
+      "type": "object",
+      "required": ["name", "version", "typescriptVersion", "rules"],
+      "properties": {
+        "name": { "type": "string" },
+        "version": { "type": "string" },
+        "typescriptVersion": { "type": "string" },
+        "rules": { "type": "string", "description": "SHA-256 of the settings of the type-aware rules." }
+      }
+    },
+    "policy": {
+      "type": "object",
+      "required": ["version", "fingerprint", "effectiveFingerprint", "exceptions", "baseline", "fullCoverageRequired"],
+      "properties": {
+        "version": { "type": "string" },
+        "fingerprint": { "type": "string", "description": "SHA-256 of the built-in rules, locked settings and compiler version. The same for every project." },
+        "effectiveFingerprint": { "type": "string", "description": "SHA-256 of everything that decided this result: the built-in policy, the exceptions file, the baseline if applied, and required coverage." },
+        "exceptions": { "type": ["string", "null"], "description": "SHA-256 of strict-exceptions.json." },
+        "baseline": { "type": ["string", "null"], "description": "SHA-256 of strict-baseline.json, if it was applied." },
+        "fullCoverageRequired": { "type": "boolean" }
+      }
+    },
+    "command": { "enum": ["check", "build", "baseline", null] },
+    "status": { "enum": ["passed", "migration", "failed", "error"], "description": "migration: passed only because of a baseline. error: no verdict, the project was not verified." },
+    "strict": { "type": "boolean", "description": "True only if the project passed and nothing was accepted by an exception or a baseline." },
+    "error": { "type": ["string", "null"] },
+    "summary": {
+      "type": "object",
+      "required": ["errors", "warnings", "excepted", "baselined"],
+      "properties": {
+        "errors": { "type": "integer" },
+        "warnings": { "type": "integer" },
+        "excepted": { "type": "integer" },
+        "baselined": { "type": "integer" }
+      }
+    },
+    "snapshot": { "type": ["string", "null"], "description": "SHA-256 of every file read, by path relative to the project. Present only if everything passed." },
+    "projects": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["config", "status", "files", "references"],
+        "properties": {
+          "config": { "type": "string" },
+          "status": { "enum": ["passed", "failed", "blocked", "solution"] },
+          "files": { "type": "integer" },
+          "references": { "type": "array", "items": { "type": "string" } }
+        }
+      }
+    },
+    "uncovered": { "type": "array", "items": { "type": "string" }, "description": "Source files that no checked project includes." },
+    "diagnostics": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["code", "rule", "severity", "message", "location", "explanation", "remediation", "compilerCode", "fingerprint"],
+        "properties": {
+          "code": { "type": "string" },
+          "rule": { "type": "string" },
+          "severity": { "enum": ["error", "warning"] },
+          "message": { "type": "string" },
+          "location": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/location" }] },
+          "explanation": { "type": "string" },
+          "remediation": { "type": "string" },
+          "compilerCode": { "type": ["string", "null"] },
+          "fingerprint": { "type": "string" }
+        }
+      }
+    },
+    "accepted": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["source", "rule", "compilerCode", "file", "fingerprint", "allowed", "locations", "reason", "owner", "expires"],
+        "properties": {
+          "source": { "enum": ["exception", "baseline"] },
+          "rule": { "type": "string" },
+          "compilerCode": { "type": ["string", "null"] },
+          "file": { "type": "string" },
+          "fingerprint": { "type": "string" },
+          "allowed": { "type": "integer" },
+          "locations": { "type": "array", "items": { "$ref": "#/$defs/location" } },
+          "reason": { "type": "string" },
+          "owner": { "type": "string" },
+          "expires": { "type": "string" }
+        }
+      }
+    },
+    "expectedErrors": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["file", "line", "compilerCode"],
+        "properties": { "file": { "type": "string" }, "line": { "type": "integer" }, "compilerCode": { "type": "string" } }
+      }
+    },
+    "output": {
+      "type": "object",
+      "required": ["state", "written", "orphaned"],
+      "properties": {
+        "state": { "enum": ["current", "stale", "incomplete", null] },
+        "written": { "type": "array", "items": { "type": "string" } },
+        "orphaned": { "type": "array", "items": { "type": "string" } }
+      }
+    }
+  },
+  "$defs": {
+    "position": {
+      "type": "object",
+      "required": ["line", "column", "offset"],
+      "properties": { "line": { "type": "integer" }, "column": { "type": "integer" }, "offset": { "type": "integer" } }
+    },
+    "location": {
+      "type": "object",
+      "required": ["file", "start", "end", "source"],
+      "properties": {
+        "file": { "type": "string" },
+        "start": { "$ref": "#/$defs/position" },
+        "end": { "$ref": "#/$defs/position" },
+        "source": { "type": "string" }
+      }
+    }
+  }
+}

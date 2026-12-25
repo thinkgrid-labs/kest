@@ -1,0 +1,29 @@
+# Files that decide what Kest enforces, or how that is verified. A change here needs an owner's review.
+# The last matching line wins, so the general one comes first.
+
+*                                        @akosidencio
+
+# The checks themselves, and this file.
+/.github/                                @akosidencio
+
+# Rules, policy, trusted exceptions, and what we make up for in tsrs.
+/crates/core/src/                        @akosidencio
+/crates/backend-tsrs/src/gaps.rs         @akosidencio
+/fixtures/                               @akosidencio
+/schema/                                 @akosidencio
+
+# What the comparison with `tsc` and tsgolint accepts, and the versions it uses.
+/validation/                             @akosidencio
+
+# Dependencies, toolchain and licensing.
+/Cargo.toml                              @akosidencio
+/Cargo.lock                              @akosidencio
+/deny.toml                               @akosidencio
+/rust-toolchain.toml                     @akosidencio
+/LICENSE                                 @akosidencio
+/NOTICE                                  @akosidencio
+/THIRD-PARTY-LICENSES.txt                @akosidencio
+
+# Kest run on a project: its approved exceptions and settings.
+strict-exceptions.json                   @akosidencio
+strict-baseline.json                     @akosidencio

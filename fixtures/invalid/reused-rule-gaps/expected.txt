@@ -1,0 +1,7 @@
+error PRM001 src/index.ts:7:33 -
+error PRM001 src/index.ts:8:48 -
+error PRM001 src/index.ts:10:15 -
+error PRM002 src/index.ts:12:8 -
+error PRM002 src/index.ts:13:62 -
+error ANY003 src/index.ts:14:40 -
+error ANY003 src/index.ts:15:32 -

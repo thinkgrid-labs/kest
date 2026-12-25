@@ -1,0 +1,5 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": { "noImplicitReturns": false, "noFallthroughCasesInSwitch": false, "allowUnreachableCode": true, "noUncheckedIndexedAccess": false, "checkers": 1 },
+  "include": ["src"]
+}

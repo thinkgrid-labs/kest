@@ -1,0 +1,5 @@
+# Pinned to the version the tsrs backend is built and tested with upstream.
+[toolchain]
+channel = "1.100.1"
+components = ["clippy", "rustfmt"]
+profile = "minimal"

@@ -1,0 +1,94 @@
+# Enforcing it in CI
+
+The tool stops code that breaks the rules. It cannot stop someone from not running it, or from running a changed copy.
+That has to come from your repository settings. This page explains both.
+
+## Where the trust is
+
+| Can be changed by whoever writes the code | Must be out of their reach |
+|---|---|
+| Source, `tsconfig.json`, comments | The binary, pinned by SHA-256 |
+| `strict-exceptions.json`, `strict-baseline.json` in the branch | The approved copies of them, on a protected branch |
+| Output on disk and its record | The CI workflow and the required check |
+| Instructions to coding agents, such as `AGENTS.md` | Who may approve changes to all of these |
+
+A local run by a coding agent is useful feedback, not evidence. Only the CI result counts.
+
+**A fingerprint does not prevent tampering.** The report contains a hash of the policy. A changed program can print any
+hash it likes. The hash catches mistakes, such as a wrong version, but only when the binary itself is trusted.
+
+## A pull request check
+
+```yaml
+on: pull_request
+permissions:
+  contents: read
+jobs:
+  strict:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@<commit>
+      # The approved exceptions, from a branch that only the policy owners can push to.
+      - uses: actions/checkout@<commit>
+        with:
+          ref: strict-policy
+          path: .trusted
+      - run: npm ci --ignore-scripts
+      - run: |
+          # Download the binary from a place the pull request cannot change, then:
+          echo "<sha256>  $RUNNER_TEMP/kest" | sha256sum --check
+          "$RUNNER_TEMP/kest" check --trusted .trusted --require-coverage --expect-policy <fingerprint>
+```
+
+- `--trusted` fails on every exception, type test or baseline entry that the approved copy does not have. For a project
+  in a subdirectory, name the same subdirectory: `-p packages/app --trusted .trusted/packages/app`.
+- `--require-coverage` fails when a source file belongs to no checked project. This catches `exclude` and renamed files.
+- `--expect-policy` fails on another policy version. `kest --version` prints the value.
+
+The `strict-policy` branch holds only the approved `strict-exceptions.json` and `strict-baseline.json`, at the same paths
+as in the project. To add an exception, an owner copies the entry from the pull request to that branch, and the check is
+run again. Removing entries needs no approval.
+
+## Repository settings
+
+Without these, a pull request can simply delete the check.
+
+1. Protect the main branch: no direct pushes, and this check is required. Do not let administrators or bots skip it.
+   Let only the policy owners push to `strict-policy`.
+2. Require a review from code owners, and do not count the author's own approval. Agents must not be able to approve.
+3. List the policy files in `CODEOWNERS`:
+
+   ```text
+   /.github/                  @your-org/platform
+   **/strict-exceptions.json  @your-org/platform
+   **/strict-baseline.json    @your-org/platform
+   **/tsconfig*.json          @your-org/platform
+   ```
+
+4. A workflow started by `pull_request` runs as the pull request wrote it. Rule 3 makes that visible to a reviewer. If
+   your plan has it, use a ruleset with a required workflow from another repository, which the pull request cannot change.
+5. Build releases from the same checked commit, in CI, with `kest build`.
+
+## Exit codes
+
+| Code | Meaning | In CI |
+|---|---|---|
+| 0 | Passed. With `--migration` this can include baseline entries; read `strict` in the JSON report | Pass |
+| 1 | Violations | Fail |
+| 2 | Wrong options | Fail |
+| 3 | No verdict: crash, limit reached, unreadable file, file changed during the run | Fail. Never treat it as a pass |
+
+Never add `|| true` or `continue-on-error` to this step.
+
+## Limits
+
+The defaults are 600 seconds for the command and 4096 MiB for each project. Change them with `--timeout` and `--memory`.
+Memory is measured every 20 ms, so a sudden jump can go over the limit for a moment. Where that matters, run the job in
+a container with a limit of its own.
+
+## Reports
+
+`--format json` prints a report described by [report.schema.json](../schema/report.schema.json). The same input gives the
+same bytes. `schemaVersion` changes when a field changes meaning or goes away. Treat file names and messages in it as
+data: they can contain text from the checked code.

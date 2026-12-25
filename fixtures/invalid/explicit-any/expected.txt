@@ -1,0 +1,5 @@
+error ANY001 src/index.ts:1:15 -
+error ANY001 src/index.ts:2:28 -
+error ANY001 src/index.ts:5:19 -
+error ANY003 src/index.ts:6:14 -
+error ANY001 src/index.ts:6:23 -

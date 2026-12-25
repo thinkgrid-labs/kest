@@ -1,0 +1,2 @@
+error ANY002 src/index.ts:1:19 TS7006
+error ANY002 src/index.ts:4:21 TS7031

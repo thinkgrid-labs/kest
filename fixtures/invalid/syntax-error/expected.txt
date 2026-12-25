@@ -1,0 +1,2 @@
+error TSC001 src/index.ts:1:18 TS1109
+error SUP001 src/index.ts:2:1 -

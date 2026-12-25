@@ -1,0 +1,2 @@
+error ANY003 src/index.ts:2:14 -
+error ANY003 src/index.ts:3:14 -

@@ -1,0 +1,8 @@
+/target
+/validation/work
+/validation/node_modules
+.DS_Store
+.kest
+
+# Internal reports
+/artifacts

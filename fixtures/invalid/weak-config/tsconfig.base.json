@@ -1,0 +1,5 @@
+{
+  // The weakening is inherited, so it is not visible in the project's own config.
+  "compilerOptions": { "target": "es2022", "module": "esnext", "lib": ["es2022"], "types": [], "rootDir": "src", "outDir": "dist",
+    "strict": false, "noImplicitAny": false, "strictNullChecks": false, "noCheck": true, "useUnknownInCatchVariables": false, "noEmitOnError": false }
+}

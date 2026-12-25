@@ -1,0 +1,7 @@
+{
+  // hono 4.9.9 without its tests, which need packages that are not installed here.
+  "extends": "./locked.json",
+  "compilerOptions": { "target": "es2022", "module": "esnext", "moduleResolution": "bundler", "jsx": "react", "jsxFactory": "jsx", "jsxFragmentFactory": "Fragment", "skipLibCheck": true, "noEmit": true, "types": ["node"], "typeRoots": ["node_modules/@types"] },
+  "include": ["work/hono/src"],
+  "exclude": ["work/hono/src/**/*.test.ts", "work/hono/src/**/*.test.tsx", "work/hono/src/**/*.case.test.*"]
+}

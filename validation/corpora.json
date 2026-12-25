@@ -1,0 +1,107 @@
+{
+  "hono": {
+    "repo": "https://github.com/honojs/hono",
+    "commit": "16eb88269ffb0ae68590ad55ac9ac58807850f26"
+  },
+  "typescript": {
+    "repo": "https://github.com/microsoft/TypeScript",
+    "commit": "c63de15a992d37f0d6cec03ac7631872838602cb",
+    "paths": [
+      "src"
+    ]
+  },
+  "json-server": {
+    "repo": "https://github.com/typicode/json-server",
+    "commit": "7c75c9f8b7ddcb96049149f2c96547330d550538",
+    "install": [
+      [
+        "pnpm",
+        "install",
+        "--frozen-lockfile",
+        "--ignore-scripts"
+      ]
+    ]
+  },
+  "bulletproof-react": {
+    "repo": "https://github.com/alan2207/bulletproof-react",
+    "commit": "9506629ed003a561c6627735480cce4994244bb4",
+    "paths": [
+      "apps/react-vite",
+      "apps/nextjs-app"
+    ],
+    "install": [
+      [
+        "yarn",
+        "--cwd",
+        "apps/react-vite",
+        "install",
+        "--frozen-lockfile",
+        "--ignore-scripts"
+      ],
+      [
+        "yarn",
+        "--cwd",
+        "apps/nextjs-app",
+        "install",
+        "--frozen-lockfile",
+        "--ignore-scripts"
+      ]
+    ]
+  },
+  "zustand": {
+    "repo": "https://github.com/pmndrs/zustand",
+    "commit": "599b8d288c51ce2b395bbeb27f2f6f53bef2fbc9",
+    "install": [
+      [
+        "pnpm",
+        "install",
+        "--frozen-lockfile",
+        "--ignore-scripts"
+      ]
+    ]
+  },
+  "query": {
+    "repo": "https://github.com/TanStack/query",
+    "commit": "de5619c39b8d8b729f97a773e88a62c50cede256",
+    "paths": [
+      "packages/query-core",
+      "packages/react-query",
+      "packages/query-devtools",
+      "packages/query-test-utils",
+      "packages/query-persist-client-core",
+      "scripts"
+    ],
+    "install": [
+      [
+        "pnpm",
+        "install",
+        "--no-frozen-lockfile",
+        "--ignore-scripts",
+        "--filter",
+        "@tanstack/react-query..."
+      ]
+    ]
+  },
+  "typescript-eslint": {
+    "repo": "https://github.com/typescript-eslint/typescript-eslint",
+    "commit": "a6d5c0a82b4e1f16e1f9b66dad412edf7f65ad50",
+    "paths": [
+      "packages"
+    ],
+    "install": [
+      [
+        "pnpm",
+        "install",
+        "--frozen-lockfile",
+        "--ignore-scripts"
+      ]
+    ]
+  },
+  "tsgolint": {
+    "repo": "https://github.com/oxc-project/tsgolint",
+    "commit": "545e1071bf41a1204741a4d0ebff9cf170c82a0d",
+    "paths": [
+      "internal/rules"
+    ]
+  }
+}

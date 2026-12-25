@@ -1,0 +1,10 @@
+{
+  // The settings the policy forces, so that other tools run under the same ones. `parity.mjs` fails if one is missing.
+  "compilerOptions": {
+    "allowUnreachableCode": false,
+    "noFallthroughCasesInSwitch": true,
+    "noImplicitReturns": true,
+    "noUncheckedIndexedAccess": true,
+    "strict": true
+  }
+}

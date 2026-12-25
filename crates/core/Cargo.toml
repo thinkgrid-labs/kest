@@ -1,0 +1,17 @@
+[package]
+name = "kest_core"
+description = "Backend-independent policy engine, diagnostics and compiler backend contract"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,60 @@
+[workspace]
+resolver = "3"
+members = ["crates/core", "crates/backend-tsrs", "crates/cli"]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+license = "Apache-2.0"
+repository = "https://github.com/thinkgrid-labs/kest"
+rust-version = "1.100"
+publish = false
+
+[workspace.dependencies]
+kest_core = { path = "crates/core" }
+kest_backend_tsrs = { path = "crates/backend-tsrs" }
+lexopt = "0.3"
+memory-stats = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+tempfile = "3"
+# The tsrs library API carries no stability promise, so every crate is held to one exact version.
+tsrs_ast = "=7.1.0"
+tsrs_checker = "=7.1.0"
+tsrs_compiler = "=7.1.0"
+tsrs_core = "=7.1.0"
+tsrs_diagnostics = "=7.1.0"
+tsrs_lint = "=7.1.0"
+tsrs_scanner = "=7.1.0"
+tsrs_tsoptions = "=7.1.0"
+tsrs_vfs = "=7.1.0"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+unused_must_use = "deny"
+rust_2018_idioms = { level = "warn", priority = -1 }
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"
+indexing_slicing = "warn"
+arithmetic_side_effects = "warn"
+cast_possible_truncation = "warn"
+cast_sign_loss = "warn"
+mem_forget = "warn"
+todo = "warn"
+dbg_macro = "warn"
+
+[profile.release]
+overflow-checks = true
+strip = "symbols"
+
+# Dependencies are optimized in dev builds too: an unoptimized type checker makes the fixture tests slow.
+[profile.dev.package."*"]
+opt-level = 1
+debug = false

@@ -1,0 +1,323 @@
+//! Turns what tsrs knows about one source file into neutral findings.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use kest_core::{ExpectedError, Finding, FindingKind, LineIndex, Location};
+use tsrs_ast::{CommentDirectiveKind, Kind, Node, SourceFile};
+use tsrs_checker::Checker;
+use tsrs_compiler::Program;
+use tsrs_core::P;
+use tsrs_diagnostics::Category;
+use tsrs_lint::engine::Options as LintOptions;
+use tsrs_lint::payload::{ConfiguredRule, deserialize_payload};
+use tsrs_lint::rule::{RuleContext, trim_node_range, visit_lint_nodes};
+use tsrs_lint::utils::get_function_head_loc;
+
+use crate::gaps;
+
+/// The type-aware rules reused from tsrs, with options no project configuration can reach. `void promise` still
+/// leaves a rejection unhandled, so it does not count as handling one.
+pub(crate) const TYPE_AWARE_RULES: &str = r#"{"version":2,"configs":[{"file_paths":[],"rules":[
+    {"name":"no-floating-promises","options":{"ignoreVoid":false}},
+    {"name":"no-misused-promises"},
+    {"name":"no-unsafe-argument"},
+    {"name":"no-unsafe-assignment"},
+    {"name":"no-unsafe-call"},
+    {"name":"no-unsafe-member-access"},
+    {"name":"no-unsafe-return"},
+    {"name":"no-unsafe-type-assertion"}
+]}]}"#;
+
+/// Reads the rule table above.
+pub(crate) fn type_aware_rules() -> Result<Vec<ConfiguredRule>, String> {
+    let payload = deserialize_payload(TYPE_AWARE_RULES)?;
+    Ok(payload.configs.into_iter().flat_map(|config| config.rules).collect())
+}
+
+fn rule_kind(name: &str) -> Option<FindingKind> {
+    match name {
+        "no-floating-promises" => Some(FindingKind::UnhandledPromise),
+        "no-misused-promises" => Some(FindingKind::MisusedPromise),
+        "no-unsafe-type-assertion" => Some(FindingKind::UncheckedAssertion),
+        "no-unsafe-argument"
+        | "no-unsafe-assignment"
+        | "no-unsafe-call"
+        | "no-unsafe-member-access"
+        | "no-unsafe-return" => Some(FindingKind::UnsafeAny),
+        _ => None,
+    }
+}
+
+/// `file` relative to `working_directory` when inside it.
+pub(crate) fn display_path(file: &str, working_directory: &str) -> String {
+    Path::new(file)
+        .strip_prefix(working_directory)
+        .ok()
+        .and_then(Path::to_str)
+        .filter(|relative| !relative.is_empty())
+        .unwrap_or(file)
+        .replace('\\', "/")
+}
+
+/// An error that a type test says the compiler must report.
+#[derive(Debug)]
+pub(crate) struct Expectation {
+    code: u32,
+    /// The line it must be on.
+    target: usize,
+    /// The directive.
+    location: Location,
+}
+
+/// The code in `@ts-expect-error TS2345` or `@ts-expect-error TS2345: why`.
+fn expected_code(directive: &str) -> Option<u32> {
+    let (_, rest) = directive.split_once("@ts-expect-error")?;
+    let digits = rest.strip_prefix(char::is_whitespace)?.trim_start().strip_prefix("TS")?;
+    let end = digits.find(|c: char| !c.is_ascii_digit()).unwrap_or(digits.len());
+    let (code, after) = digits.split_at_checked(end)?;
+    // Not `TS2345,TS2322` or `TS2345x`: only this one error is expected.
+    let ends = after.is_empty() || after.starts_with(':') || after.starts_with(char::is_whitespace);
+    code.parse().ok().filter(|_| ends)
+}
+
+/// Removes the errors that type tests expected from `findings`, and reports each expectation that was not met.
+pub(crate) fn settle_expectations(findings: &mut Vec<Finding>, expectations: Vec<Expectation>) -> Vec<ExpectedError> {
+    let mut met = Vec::new();
+    for Expectation { code, target, location } in expectations {
+        let before = findings.len();
+        findings.retain(|finding| {
+            let same_place =
+                finding.location.as_ref().is_some_and(|at| at.file == location.file && at.start.line == target);
+            !(same_place && finding.kind == FindingKind::Compiler(code))
+        });
+        if findings.len() == before {
+            let message = format!("expected error TS{code} on line {target}, but the compiler did not report it");
+            findings.push(Finding::at(FindingKind::TypeTest, message, location, String::new()));
+        } else {
+            let line = location.start.line;
+            met.push(ExpectedError { file: location.file, line, compiler_code: format!("TS{code}") });
+        }
+    }
+    met
+}
+
+/// One file being examined.
+pub(crate) struct FileFacts<'a> {
+    file: P<SourceFile>,
+    name: String,
+    lines: LineIndex<'a>,
+}
+
+impl FileFacts<'_> {
+    pub(crate) fn new(file: P<SourceFile>, working_directory: &str) -> Self {
+        Self { file, name: display_path(file.file_name(), working_directory), lines: LineIndex::new(file.text()) }
+    }
+
+    fn at(&self, start: Option<u32>, end: Option<u32>) -> Option<Location> {
+        let start = usize::try_from(start?).ok()?;
+        let end = usize::try_from(end?).ok()?;
+        Some(self.lines.location(&self.name, start, end))
+    }
+
+    pub(crate) fn finding(&self, kind: FindingKind, message: impl Into<String>, location: Option<Location>) -> Finding {
+        // A file-level fact always names its file, even if the backend gives no range.
+        let location = location.unwrap_or_else(|| self.lines.location(&self.name, 0, 0));
+        let context = self.lines.context(location.start.offset);
+        Finding::at(kind, message, location, context)
+    }
+
+    /// Reports every suppression directive and removes it from the parsed file, so that the compiler then reports
+    /// the errors it was hiding.
+    ///
+    /// In an approved type test, a directive that names the error it expects becomes an [`Expectation`] instead.
+    ///
+    /// Must run before the file is checked.
+    pub(crate) fn take_suppressions(&self, type_test: bool) -> (Vec<Finding>, Vec<Expectation>) {
+        let mut findings = Vec::new();
+        let mut expectations = Vec::new();
+        for directive in self.file.comment_directives.get() {
+            let location = self.at(directive.loc.source_pos(), directive.loc.source_end());
+            if type_test && directive.kind == CommentDirectiveKind::ExpectError {
+                let text = location.as_ref().and_then(|at| self.file.text().get(at.start.offset..at.end.offset));
+                if let (Some(code), Some(location)) = (text.and_then(expected_code), &location) {
+                    let target = self.lines.next_code_line(location.end.line.saturating_add(1));
+                    expectations.push(Expectation { code, target, location: location.clone() });
+                } else {
+                    let message = "name the error this type test expects, as in `@ts-expect-error TS2345`";
+                    findings.push(self.finding(FindingKind::TypeTest, message, location));
+                }
+                continue;
+            }
+            let name = match directive.kind {
+                CommentDirectiveKind::Ignore => "@ts-ignore",
+                CommentDirectiveKind::ExpectError => "@ts-expect-error",
+                CommentDirectiveKind::Unknown => "a suppression directive",
+            };
+            findings.push(self.finding(FindingKind::LineSuppression, format!("`{name}` is not allowed"), location));
+        }
+        self.file.comment_directives.set(&[]);
+        if let Some(directive) = self.file.check_js_directive.get()
+            && !directive.enabled
+        {
+            let range = directive.range.text_range;
+            findings.push(self.finding(
+                FindingKind::FileSuppression,
+                "`@ts-nocheck` is not allowed",
+                self.at(range.source_pos(), range.source_end()),
+            ));
+            self.file.check_js_directive.set(None);
+        }
+        (findings, expectations)
+    }
+
+    /// Findings that need only the syntax tree.
+    pub(crate) fn structure(&self) -> Vec<Finding> {
+        let mut findings = Vec::new();
+        visit(self.file.as_node(), &mut |node| {
+            let (kind, message) = match node.kind() {
+                Kind::AnyKeyword => (FindingKind::ExplicitAny, "explicit `any` is not allowed"),
+                Kind::NonNullExpression => (FindingKind::NonNullAssertion, "non-null assertion `!` is not allowed"),
+                // Prefix `!x` is an operator, not a node; `!` is a node of its own only on a declaration.
+                Kind::ExclamationToken => {
+                    (FindingKind::DefiniteAssignment, "definite assignment assertion `!` is not allowed")
+                }
+                _ => return,
+            };
+            let range = trim_node_range(self.file, node);
+            findings.push(self.finding(kind, message, self.at(Some(range.pos), Some(range.end))));
+        });
+        findings
+    }
+
+    /// Findings of the type-aware rules.
+    pub(crate) fn type_aware(
+        &self,
+        program: &'static Program,
+        checker: &mut Checker,
+        configured: &[ConfiguredRule],
+    ) -> Result<Vec<Finding>, String> {
+        let mut reported = Vec::new();
+        for config in configured {
+            let mut rule = tsrs_lint::registry::create_rule(config)?;
+            let mut context = RuleContext {
+                source_file: self.file,
+                program,
+                checker: &mut *checker,
+                rule_name: &config.name,
+                options: LintOptions::default(),
+                diagnostics: &mut reported,
+            };
+            rule.initialize(&mut context);
+            visit_lint_nodes(self.file, &mut |listener, node| {
+                gaps::visit(&config.name, &mut *rule, listener, node, &mut context);
+            });
+        }
+        let mut findings = Vec::new();
+        for diagnostic in reported {
+            // `x as any` is reported where `any` is written, and the result is followed as an `any` value.
+            if diagnostic.message.id == "unsafeToAnyTypeAssertion" {
+                continue;
+            }
+            let name = diagnostic.rule.as_deref().unwrap_or_default();
+            let kind = rule_kind(name).ok_or_else(|| format!("finding from an unknown rule `{name}`"))?;
+            let location = diagnostic.range.as_ref().and_then(|range| self.at(Some(range.pos), Some(range.end)));
+            findings.push(self.finding(kind, first_sentence(&diagnostic.message.description), location));
+        }
+        visit(self.file.as_node(), &mut |node| {
+            for (place, kind, message) in gaps::examine(node, checker) {
+                // A whole function is too much to mark, so its head stands for it, as in the reused rules.
+                let range = if place.kind() == Kind::MethodDeclaration {
+                    get_function_head_loc(self.file, place)
+                } else {
+                    trim_node_range(self.file, place)
+                };
+                findings.push(self.finding(kind, message, self.at(Some(range.pos), Some(range.end))));
+            }
+        });
+        Ok(findings)
+    }
+}
+
+/// Upstream rule messages append advice after the first sentence, some of which our policy forbids (`void`). The
+/// remediation of our own rule replaces it.
+fn first_sentence(text: &str) -> String {
+    let end = text.find(". ").or_else(|| text.find(".\n")).unwrap_or(text.len());
+    text.get(..end).unwrap_or(text).trim_end_matches('.').to_owned()
+}
+
+fn visit(node: P<Node>, visitor: &mut dyn FnMut(P<Node>)) {
+    visitor(node);
+    node.for_each_child(&mut |child| {
+        visit(child, visitor);
+        false
+    });
+}
+
+/// Converts compiler diagnostics to findings; hints that are not errors are left out.
+pub(crate) fn compiler_findings(
+    diagnostics: &[P<tsrs_ast::Diagnostic>],
+    working_directory: &str,
+) -> Result<Vec<Finding>, String> {
+    // One line index per file: a large file can have thousands of diagnostics.
+    let mut files: BTreeMap<String, FileFacts<'static>> = BTreeMap::new();
+    let mut findings = Vec::new();
+    for &diagnostic in diagnostics {
+        if diagnostic.category() != Category::Error {
+            continue;
+        }
+        let mut text = Vec::new();
+        tsrs_compiler::diagnosticwriter::write_flattened_diagnostic_message(&mut text, diagnostic, "\n");
+        let message = String::from_utf8_lossy(&text).into_owned();
+        let code = u32::try_from(diagnostic.code()).map_err(|_| format!("invalid diagnostic code: {message}"))?;
+        let kind = FindingKind::Compiler(code);
+        findings.push(match diagnostic.file() {
+            None => Finding::project(kind, message),
+            Some(file) => {
+                let facts =
+                    files.entry(file.file_name().to_owned()).or_insert_with(|| FileFacts::new(file, working_directory));
+                facts.finding(kind, message, facts.at(diagnostic.pos(), diagnostic.end()))
+            }
+        });
+    }
+    Ok(findings)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_configured_rule_exists_and_has_a_kind() {
+        let rules = type_aware_rules().unwrap_or_default();
+        assert_eq!(rules.len(), 8);
+        for rule in &rules {
+            assert!(tsrs_lint::registry::create_rule(rule).is_ok(), "{}", rule.name);
+            assert!(rule_kind(&rule.name).is_some(), "{}", rule.name);
+        }
+    }
+
+    #[test]
+    fn a_type_test_names_exactly_one_error() {
+        for text in
+            ["// @ts-expect-error TS2345", "/* @ts-expect-error  TS2345: why */", "@ts-expect-error\tTS2345 why"]
+        {
+            assert_eq!(expected_code(text), Some(2345), "{text}");
+        }
+        for text in ["", " why", " 2345", "TS2345", " TS", " TS2345x", " TS2345,TS1", " why TS2345", " TS99999999999"] {
+            assert_eq!(expected_code(&format!("// @ts-expect-error{text}")), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn upstream_advice_is_dropped() {
+        assert_eq!(first_sentence("Promises must be awaited. Or use `void`."), "Promises must be awaited");
+        assert_eq!(first_sentence("Unsafe call."), "Unsafe call");
+    }
+
+    #[test]
+    fn paths_are_relative_inside_the_working_directory_only() {
+        assert_eq!(display_path("/w/src/a.ts", "/w"), "src/a.ts");
+        assert_eq!(display_path("/work/a.ts", "/w"), "/work/a.ts");
+    }
+}

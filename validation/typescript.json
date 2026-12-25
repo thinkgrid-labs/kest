@@ -1,0 +1,6 @@
+{
+  // The compiler of TypeScript 5.9.3: about 190,000 lines.
+  "extends": "./locked.json",
+  "compilerOptions": { "target": "es2020", "lib": ["es2020"], "module": "nodenext", "moduleResolution": "nodenext", "skipLibCheck": true, "noEmit": true, "types": ["node"], "typeRoots": ["node_modules/@types"] },
+  "include": ["work/typescript/src/compiler"]
+}

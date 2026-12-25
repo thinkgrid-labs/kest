@@ -1,0 +1,1 @@
+{ "compilerOptions": { "target": "es2022", "module": "nodenext", "composite": true, "types": [], "rootDir": "src", "outDir": "../dist", "tsBuildInfoFile": "../dist/a.tsbuildinfo" }, "include": ["src"] }

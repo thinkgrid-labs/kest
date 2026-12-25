@@ -1,0 +1,5 @@
+error NUL001 src/index.ts:2:13 TS18047
+error TSC001 src/index.ts:4:9 TS2322
+error NUL001 src/index.ts:5:22 TS18048
+error NUL001 src/index.ts:8:3 TS2564
+error NUL001 src/index.ts:12:10 TS2454
