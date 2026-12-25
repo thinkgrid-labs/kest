@@ -34,11 +34,13 @@ function locate() {
 }
 
 function run(program) {
-  const child = spawn(program, process.argv.slice(2), { stdio: "inherit" });
-  child.on("error", (error) => fail(`cannot start ${program}: ${error.message}`));
   const signals = ["SIGINT", "SIGTERM", "SIGHUP"];
-  // Without this, stopping the wrapper would leave the program running.
+  let child;
+  // Without this, stopping the wrapper would leave the program running. It comes before the start, so that there is no moment
+  // in which a signal ends only the wrapper.
   for (const signal of signals) process.on(signal, () => child.kill(signal));
+  child = spawn(program, process.argv.slice(2), { stdio: "inherit" });
+  child.on("error", (error) => fail(`cannot start ${program}: ${error.message}`));
   child.on("exit", (code, signal) => {
     process.exitCode = code ?? 3;
     if (signal) {

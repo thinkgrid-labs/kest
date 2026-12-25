@@ -30,7 +30,7 @@ for (const name of Object.keys(environment)) if (/^npm_(package|lifecycle|execpa
 const run = (cwd, command, args, { env, during } = {}) => new Promise((done, failed) => {
   // The package managers are batch files on Windows, which need a shell.
   const shell = windows && !command.endsWith(".exe") && command !== process.execPath;
-  const child = spawn(command, args, { cwd, shell, env: { ...environment, ...env } });
+  const child = spawn(shell && command.includes(" ") ? `"${command}"` : command, args, { cwd, shell, env: { ...environment, ...env } });
   let stdout = "", stderr = "";
   child.stdout.setEncoding("utf8").on("data", (text) => { stdout += text; });
   child.stderr.setEncoding("utf8").on("data", (text) => { stderr += text; });
@@ -135,10 +135,9 @@ const cases = {
   async "npm: global, and without installing"() {
     const prefix = join(root, "global"), cwd = project("no-install");
     mkdirSync(prefix);
-    const done = await run(cwd, "npm", ["install", "--global", "--prefix", prefix, "@kest-sh/cli"]);
+    const done = await run(cwd, "npm", ["install", "--global", "@kest-sh/cli"], { env: { npm_config_prefix: prefix } });
     same("install", done.code, 0, done);
-    if (windows) has("command", readdirSync(prefix).join(" "), "kest.cmd");
-    else await use("global", cwd, join(prefix, "bin/kest"));
+    await use("global", cwd, join(prefix, windows ? "kest.cmd" : "bin/kest"));
     await use("npx", cwd, "npx", "--yes", "@kest-sh/cli");
     same("nothing installed", existsSync(join(cwd, "node_modules")), false);
   },
@@ -146,7 +145,8 @@ const cases = {
     if (windows) return "not on Windows";
     const cwd = project("signals");
     same("install", (await run(cwd, "npm", ["install", "@kest-sh/cli"])).code, 0);
-    for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"]) {
+    // Several times, because the signal has to arrive while the wrapper is still starting the program.
+    for (const signal of Array(8).fill(["SIGTERM", "SIGINT", "SIGHUP"]).flat()) {
       stand(cwd, "#!/bin/sh\necho $$\nexec sleep 60\n");
       const stopped = await run(cwd, process.execPath, [wrapper(cwd), "check"], { during: (child) => child.stdout.once("data", () => child.kill(signal)) });
       same(`stopped by ${signal}`, stopped.signal, signal, stopped);
