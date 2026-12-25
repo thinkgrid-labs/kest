@@ -27,4 +27,4 @@ jobs:
           VERSION: 0.1.0
           SHA256: ea5a379a0877b6197bda30c9815962a60b2b145965627a7574f827ba042ff546
       - run: |
-          "$RUNNER_TEMP/kest" check --trusted .trusted --require-coverage --expect-policy 6393533e44849cc9b8771e6df104d99b75f6f8893de66da313c48f6af33c061d
+          "$RUNNER_TEMP/kest" check --trusted .trusted --require-coverage --expect-policy 0393533e44849cc9b8771e6df104d99b75f6f8893de66da313c48f6af33c061d

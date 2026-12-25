@@ -1,23 +1,6 @@
 {
   "version": 1,
   "exceptions": [
-    {
-      "rule": "CST001",
-      "file": "src/ids.ts",
-      "fingerprint": "226efad1605cdbe9b30098c360cd33bb",
-      "count": 1,
-      "reason": "branding is the only way to make an opaque id",
-      "owner": "platform team",
-      "expires": "2027-03-31"
-    },
-    {
-      "rule": "CST001",
-      "file": "src/parse.ts",
-      "fingerprint": "2a0714af792e8e5cc7097fa81b3315b1",
-      "count": 1,
-      "reason": "branding is the only way to make an opaque id",
-      "owner": "platform team",
-      "expires": "2027-03-31"
-    }
+    { "rule": "CST001", "file": "src/ids.ts", "fingerprint": "226efad1605cdbe9b30098c360cd33bb", "count": 1, "reason": "branding is the only way to make an opaque id", "owner": "platform team", "expires": "2027-03-31" }
   ]
 }
