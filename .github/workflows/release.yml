@@ -1,0 +1,103 @@
+name: Release
+
+# A tag starts it. The environment `release` then waits for the owner before anything is signed or published.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: The tag names the version, on main, where CI passed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml)
+          [[ "$GITHUB_REF_NAME" == "v$version" ]] || { echo "tag $GITHUB_REF_NAME, version $version"; exit 1; }
+          grep -q "^## $version" CHANGELOG.md || { echo "CHANGELOG.md has no section $version"; exit 1; }
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "not on main"; exit 1; }
+          passed=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml --commit "$GITHUB_SHA" --branch main --json conclusion --jq '[.[] | select(.conclusion == "success")] | length')
+          [[ "$passed" -gt 0 ]] || { echo "CI has not passed for $GITHUB_SHA"; exit 1; }
+
+  dist:
+    needs: verify
+    uses: ./.github/workflows/dist.yml
+
+  # A draft: the owner looks at it and publishes it.
+  github:
+    needs: dist
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: release
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist
+      - run: cd dist && sha256sum --check SHA256SUMS
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: dist/*
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          awk -v head="## $version" 'index($0, head) == 1 { on = 1; next } /^## / { on = 0 } on' CHANGELOG.md > notes.md
+          gh release create "$GITHUB_REF_NAME" dist/* --draft --verify-tag --title "Kest $version" --notes-file notes.md
+
+  # Trusted publishing: npm accepts the identity of this workflow, and there is no token. It can only be set up for
+  # packages that exist, so the first version is published by hand. See docs/releasing.md.
+  npm:
+    if: vars.NPM_TRUSTED_PUBLISHING == 'true'
+    needs: github
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist
+      - name: Publish the programs first, then the package that needs them
+        run: |
+          (cd dist && sha256sum --check SHA256SUMS)
+          version=${GITHUB_REF_NAME#v}
+          tag=latest; [[ "$version" == *-* ]] && tag=next
+          for platform in linux-x64 linux-arm64 darwin-x64 darwin-arm64 win32-x64 win32-arm64 cli; do
+            # So that a run that stopped halfway can be started again.
+            if npm view "@kest-sh/$platform@$version" version 2> /dev/null | grep -q .; then
+              echo "@kest-sh/$platform@$version is published already"
+            else
+              npm publish "./dist/kest-sh-$platform-$version.tgz" --access public --tag "$tag"
+            fi
+          done
