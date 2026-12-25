@@ -46,7 +46,7 @@ Kest's engineering principles are **Knowledge, Enforcement, Strictness, and Trus
 | Strict TypeScript checking | Locks essential compiler settings and reports attempts to weaken them. |
 | Type discipline | Reports explicit, implicit, and leaked `any`, unverified assertions, and non-null shortcuts. |
 | Diagnostic integrity | Reports prohibited suppression directives and the errors they would hide. Approved type tests use a separate controlled mechanism. |
-| Async correctness | Flags unhandled or misused promises, including discarded promises. Accepts callbacks that handle every failure themselves. |
+| Async correctness | Flags unhandled or misused promises, including discarded promises. |
 | Control flow | Detects unreachable code, accidental switch fallthrough, and missing returns. |
 | Verified compilation | Checks each referenced project before writing new build output; incomplete verification never counts as success. |
 | Deterministic reports | Provides stable diagnostic codes, locations, explanations, remediation, and a versioned JSON report for tooling and CI. |

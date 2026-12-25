@@ -51,9 +51,11 @@ impl Packages {
         let mut found = BTreeSet::new();
         let all = if context.rule_name == "no-floating-promises" {
             node.expression().is_some_and(|value| self.discarded(value, context, &mut found))
-        } else {
-            // A promise as a condition is a mistake, whoever returned it.
+        } else if diagnostic.message.id.starts_with("voidReturn") {
             callback(diagnostic, node, context).is_some_and(|callback| self.returned(callback, context, &mut found))
+        } else {
+            // Such as a promise as a condition, which is a mistake whoever returned it.
+            false
         };
         if all { found.into_iter().collect() } else { Vec::new() }
     }
@@ -400,12 +402,8 @@ fn takes_nothing(function: P<Node>, context: &mut RuleContext<'_>) -> bool {
     })
 }
 
-/// The callback that `diagnostic` is about, among those that `node` passes on. None if it is about something else, such
-/// as a promise as a condition.
-pub(crate) fn callback(diagnostic: &Diagnostic, node: P<Node>, context: &RuleContext<'_>) -> Option<P<Node>> {
-    if !diagnostic.message.id.starts_with("voidReturn") {
-        return None;
-    }
+/// The callback that `diagnostic` is about, among those that `node` passes on.
+fn callback(diagnostic: &Diagnostic, node: P<Node>, context: &RuleContext<'_>) -> Option<P<Node>> {
     let one;
     let candidates: &[P<Node>] = match node.kind() {
         Kind::CallExpression | Kind::NewExpression => node.arguments(),
@@ -416,7 +414,6 @@ pub(crate) fn callback(diagnostic: &Diagnostic, node: P<Node>, context: &RuleCon
                 Kind::ShorthandPropertyAssignment => node.name()?,
                 Kind::ReturnStatement => node.expression()?,
                 Kind::BinaryExpression => node.as_binary_expression().right(),
-                Kind::MethodDeclaration => node,
                 _ => return None,
             };
             std::slice::from_ref(&one)
