@@ -5,7 +5,7 @@
 A TypeScript checker and compiler with mandatory rules that code, configuration and comments cannot switch off. It is
 written in Rust, runs without Node.js, and uses no AI model.
 
-> This is a development version. Nothing is published yet, and it has only been tested on macOS.
+> This is a development version. Nothing is published yet. CI tests it on Linux, macOS and Windows.
 
 ## Why
 
