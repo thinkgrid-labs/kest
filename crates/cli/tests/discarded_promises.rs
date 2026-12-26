@@ -56,6 +56,9 @@ fn a_handler_that_always_fails_is_reported() {
             "const fail = (): never => { throw new Error(\"no\"); };\nload().catch(fail);",
             "load().catch(() => { if (flag) { use(1); } throw new Error(\"no\"); });",
             "load().catch(() => { function text(): string { return \"no\"; } throw new Error(text()); });",
+            "load().catch(() => { for (const one of [1, 2]) { use(one); } throw new Error(\"no\"); });",
+            "load().catch(async (error: unknown) => { await load(); return Promise.reject(error); });",
+            "load().then(() => { throw new Error(\"no\"); }, use);",
         ],
         &["PRM001"],
     );
@@ -132,6 +135,14 @@ fn what_may_be_handled_is_left_alone() {
             "load().catch(() => { process.exit(1); });",
             "load().catch(() => { if (flag) { process.exit(1); } throw new Error(\"once\"); });",
             "load().catch(() => { while (flag) { use(1); } throw new Error(\"later\"); });",
+            // What does not end never gets to the `throw`.
+            "declare const queue: AsyncIterable<string>;\nload().catch(async () => { for await (const one of queue) { use(one); } throw new Error(\"closed\"); });",
+            "declare function ids(): Iterable<number>;\nload().catch(() => { for (const id of ids()) { use(id); } throw new Error(\"no\"); });",
+            "declare function end(): Promise<never>;\nload().catch(async () => { await end(); throw new Error(\"no\"); });",
+            "load().catch(() => { throw process.exit(1); });",
+            "load().catch(() => Promise.reject(process.exit(1)));",
+            // Never called: the promise can only fail.
+            "Promise.reject(new Error(\"a\")).then(() => { throw new Error(\"no\"); }, use);",
             "load().catch(() => { throw new Error(\"no\"); }).catch(use);",
             "load().catch(() => { try { throw new Error(\"no\"); } catch (error) { use(error); } });",
             "load().catch(() => () => { throw new Error(\"no\"); });",

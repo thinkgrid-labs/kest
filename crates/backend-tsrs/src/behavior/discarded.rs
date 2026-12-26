@@ -5,6 +5,7 @@
 //! fails itself, or a function that never touches the promise it is given.
 
 use tsrs_ast::{Kind, Node};
+use tsrs_checker::TypeFlags;
 use tsrs_core::P;
 use tsrs_lint::rule::RuleContext;
 
@@ -131,12 +132,13 @@ impl Outcomes<'_, '_> {
             }
             let count = if name == "then" { 2 } else { 1 };
             for (index, &handler) in arguments.iter().take(count).enumerate() {
-                // Only called if there is something to handle.
-                let handles_failure = name == "catch" || index == 1;
-                if handles_failure && self.fate(before) == Fate::CannotFail {
-                    continue;
-                }
-                if self.is_faulty(handler) {
+                // Only called if the promise can end that way.
+                let is_called = match (name, index) {
+                    ("finally", _) => true,
+                    ("then", 0) => !self.never_succeeds(before),
+                    _ => self.fate(before) != Fate::CannotFail,
+                };
+                if is_called && self.is_faulty(handler) {
                     return Some(handler);
                 }
             }
@@ -145,6 +147,13 @@ impl Outcomes<'_, '_> {
             }
             chain = before;
         }
+    }
+
+    /// Whether `promise` is a `Promise<never>`: it fails or stays open.
+    fn never_succeeds(&mut self, promise: P<Node>) -> bool {
+        let value_type = self.context.checker.get_type_at_location(promise);
+        let value = self.context.checker.get_awaited_type(value_type);
+        value.is_some_and(|value| value.flags().intersects(TypeFlags::Never))
     }
 
     /// Whether `handler` throws, whatever it is given.
@@ -157,8 +166,11 @@ impl Outcomes<'_, '_> {
         if let Some(&known) = self.failing.get(&function) {
             return known;
         }
-        let fails =
-            if body.kind() == Kind::Block { self.always_fails(body.statements()) } else { self.is_rejection(body) };
+        let fails = if body.kind() == Kind::Block {
+            self.always_fails(body.statements())
+        } else {
+            self.is_rejection(body) && self.is_finished(body)
+        };
         self.failing.insert(function, fails);
         fails
     }
@@ -175,32 +187,50 @@ impl Outcomes<'_, '_> {
     fn always_fails(&mut self, statements: &[P<Node>]) -> bool {
         for &statement in statements {
             match statement.kind() {
-                Kind::ThrowStatement => return true,
-                Kind::ReturnStatement => return statement.expression().is_some_and(|value| self.is_rejection(value)),
-                Kind::FunctionDeclaration => continue,
-                _ => {}
-            }
-            let may_end = |node: P<Node>| {
-                matches!(
-                    node.kind(),
-                    Kind::ReturnStatement | Kind::WhileStatement | Kind::DoStatement | Kind::ForStatement
-                )
-            };
-            let (mut nodes, mut can_end) = (1_usize, may_end(statement));
-            let mut calls = Vec::new();
-            below(statement, &mut |node| {
-                nodes = nodes.saturating_add(1);
-                can_end |= may_end(node);
-                if node.kind() == Kind::CallExpression {
-                    calls.push(node);
+                Kind::FunctionDeclaration => {}
+                Kind::ThrowStatement => return self.is_finished(statement),
+                Kind::ReturnStatement => {
+                    return statement
+                        .expression()
+                        .is_some_and(|value| self.is_rejection(value) && self.is_finished(value));
                 }
-                !can_end && !tsrs_ast::is_function_like(node)
-            });
-            // `process.exit()` ends the program before the `throw`.
-            if !self.spend(nodes) || can_end || calls.into_iter().any(|call| self.never_returns(call)) {
-                return false;
+                _ if self.is_finished(statement) => {}
+                _ => return false,
             }
         }
         false
+    }
+
+    /// Whether running `node` comes to its end or throws, as far as the code shows. It may not if it contains a
+    /// `return`, a loop without a clear end, or something that never comes back: `process.exit()` ends the program
+    /// before a `throw` that follows, and so can waiting for a `Promise<never>`.
+    fn is_finished(&mut self, node: P<Node>) -> bool {
+        let (mut nodes, mut can_end) = (0_usize, false);
+        let (mut waits, mut loops) = (Vec::new(), Vec::new());
+        let mut look = |node: P<Node>| {
+            nodes = nodes.saturating_add(1);
+            match node.kind() {
+                Kind::ReturnStatement | Kind::WhileStatement | Kind::DoStatement | Kind::ForStatement => can_end = true,
+                Kind::ForOfStatement => loops.push(node),
+                Kind::CallExpression | Kind::AwaitExpression => waits.push(node),
+                _ => {}
+            }
+            !can_end && !tsrs_ast::is_function_like(node)
+        };
+        if look(node) {
+            below(node, &mut look);
+        }
+        self.spend(nodes)
+            && !can_end
+            && loops.into_iter().all(|each| self.is_over_list(each))
+            && !waits.into_iter().any(|wait| self.never_returns(wait))
+    }
+
+    /// Whether the `for ... of` loop goes over an array, which has an end. A stream or a generator need not have one.
+    fn is_over_list(&mut self, each: P<Node>) -> bool {
+        let each = each.as_for_in_or_of_statement();
+        let list = self.context.checker.get_type_at_location(each.expression);
+        each.await_modifier.is_none()
+            && (self.context.checker.is_array_type(list) || tsrs_checker::is_tuple_type_exported(list))
     }
 }

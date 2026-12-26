@@ -295,9 +295,9 @@ impl<'a, 'c> Outcomes<'a, 'c> {
         self.spend(nodes) && !is_mentioned
     }
 
-    /// Whether a call such as `process.exit()` never comes back.
-    pub(super) fn never_returns(&mut self, call: P<Node>) -> bool {
-        self.context.checker.get_type_at_location(call).flags().intersects(TypeFlags::Never)
+    /// Whether a call such as `process.exit()`, or an `await` for a `Promise<never>`, never comes back.
+    pub(super) fn never_returns(&mut self, wait: P<Node>) -> bool {
+        self.context.checker.get_type_at_location(wait).flags().intersects(TypeFlags::Never)
     }
 
     /// What can happen to the promise that `value` gives.
