@@ -14,9 +14,17 @@ Kest is a Rust-powered software toolchain for **strict TypeScript checking, poli
 
 Kest works with ordinary TypeScript and existing `tsconfig.json` projects. It is not a new language, a new type system, or an AI model. The ambition is a correctness-first software toolchain; TypeScript is the first supported language.
 
-> **Development preview.** Kest is under active development. No package or release is published yet. The source can be built locally; the CI workflow tests Linux, macOS, and Windows.
+```bash
+npm install -D @kest-sh/cli
+npx kest check
+npx kest build
+```
 
-[Quick start](#quick-start) · [Why Kest?](#why-kest) · [What it enforces](#what-kest-enforces) · [Adoption](docs/adopting.md) · [CI integration](docs/ci.md) · [Architecture](docs/architecture.md)
+One native program with the compiler inside. It needs no separate TypeScript, linter, or Rust.
+
+> **Early release.** Kest is young, and so is the compiler inside it. Read the [known gaps](docs/rules.md#known-gaps) before you rely on it.
+
+[Quick start](#quick-start) · [Why Kest?](#why-kest) · [What it enforces](#what-kest-enforces) · [Frameworks](docs/frameworks.md) · [Adoption](docs/adopting.md) · [CI integration](docs/ci.md) · [Architecture](docs/architecture.md)
 
 ## Why Kest?
 
@@ -55,6 +63,38 @@ See the [full rule reference and known gaps](docs/rules.md). Kest preserves norm
 
 ## See it in action
 
+### Correct types, lost failure
+
+Every type here is right, and `tsc --strict` accepts it:
+
+```typescript
+export async function dashboard() {
+  const orders = loadOrders();
+  const user = await loadUser();
+  return { user, orders: await orders };
+}
+```
+
+If `loadOrders` fails while `loadUser` is still running, nothing handles the failure yet, and Node.js ends the process. Kest follows the promise through the function:
+
+```text
+$ npx kest check
+error[PRM003]: the promise from `loadOrders` in `orders` can be rejected before it has a handler, because the function waits for something else first
+ --> src/index.ts:7:9
+  |
+7 |   const orders = loadOrders();
+  |         ^^^^^^
+  = src/index.ts:8:16: waits here, before the promise has a handler
+  = why: If the promise is rejected before anything handles it, Node.js ends the process, even if it is awaited later inside a `try`. A browser reports an unhandled rejection.
+  = help: Wait for both together, as in `await Promise.all([a(), b()])`, or start this one only where it is awaited. [...]
+
+failed: 1 error(s), 0 warning(s); nothing was written
+```
+
+On 17 public projects, this rule and its companion PRM004 reported 63 places. Each was reviewed: 13 are defects in production code, one has little effect, and 49 are in tests, where a failure would be blamed on the wrong test. No false alarm is known. [How it decides, and what it misses](docs/rules.md#promises-in-variables).
+
+### No way around the types
+
 A declaration that bypasses type checking is reported as a build error:
 
 ```typescript
@@ -84,25 +124,27 @@ Kest can explain a rule independently with `kest explain ANY001`. With `--format
 
 ## Quick start
 
-### Install from source
-
-Install [rustup](https://rustup.rs/) and the standard Rust native build prerequisites for your system. The repository pins its Rust toolchain. The first build may take several minutes.
+### Install
 
 ```bash
-git clone https://github.com/thinkgrid-labs/kest.git
-cd kest
-cargo install --locked --path crates/cli
+npm install -D @kest-sh/cli     # or: pnpm add -D, yarn add -D, bun add -d
 ```
 
-Node.js is not needed to run the installed Kest binary. Your application's own dependencies and development workflow may still require it.
+Linux, macOS, and Windows on x64 and ARM64 are supported. Archives without Node.js, checksums, and building from source are in the [installation guide](docs/installation.md).
 
-### Check and build a TypeScript project
+### Check and build
 
 ```bash
-cd /path/to/your-project
-kest check
-kest build
+npx kest init     # only for a new project without a tsconfig.json
+npx kest check
+npx kest build
 ```
+
+```json
+{ "scripts": { "check": "kest check", "build": "kest build" } }
+```
+
+If a framework builds your application, put Kest in front of it: `"build": "kest check && vite build"`. [Using Kest with frameworks](docs/frameworks.md) says what works with React, Next.js, NestJS, Express, and Bun, and where they still need TypeScript.
 
 Run Kest where your `tsconfig.json` lives, or choose one with `-p`. Project references are followed automatically.
 
@@ -110,6 +152,7 @@ Run Kest where your `tsconfig.json` lives, or choose one with `-p`. Project refe
 | --- | --- |
 | `kest check` | Verify the project without emitting build output. |
 | `kest build` | Verify the project, then compile if policy permits. |
+| `kest init` | Write a first `tsconfig.json`. An existing one is never changed. |
 | `kest check --format json` | Produce a structured verification report. |
 | `kest explain ANY001` | Explain a diagnostic and its remediation. |
 | `kest baseline` | Establish a controlled migration baseline; see the adoption guide for required options. |
@@ -189,10 +232,13 @@ Kest is a developing toolchain, not a proof of program correctness.
 - Kest does not make TypeScript sound or memory-safe, and it cannot prove business logic correctness. Type guards and installed declaration files remain trust boundaries.
 - The compiler backend is young. Kest compares diagnostics with Microsoft's `tsc` and type-aware findings with tsgolint, and documents [known differences](docs/rules.md#known-gaps).
 - A failed build does not make output from an earlier successful build current; use Kest's output state and build only from verified inputs.
+- Kest replaces neither bundlers and frameworks nor the TypeScript that your editor uses. `next build` and `nest build` still need the `typescript` package.
 - Each run checks the project in full; incremental builds, watch mode, Yarn Plug'n'Play, editor integration, formatting, bundling, and automatic fixes are not currently supported.
 
 ## Documentation
 
+- [Installation](docs/installation.md) — package managers, archives, supported systems, and verification.
+- [Frameworks](docs/frameworks.md) — what Kest checks and builds, and what it leaves to the framework.
 - [Rules and diagnostics](docs/rules.md) — mandatory checks, locked settings, and known gaps.
 - [Adopting Kest](docs/adopting.md) — baselines, reviewed exceptions, type tests, and common fixes.
 - [CI integration](docs/ci.md) — trusted policy, required checks, and enforcement boundaries.
@@ -200,6 +246,7 @@ Kest is a developing toolchain, not a proof of program correctness.
 - [Troubleshooting](docs/troubleshooting.md) — TypeScript 7 errors, exception codes, and runs without a verdict.
 - [Architecture](docs/architecture.md) — compiler backend, policy engine, process limits, and build integrity.
 - [Vision and roadmap](docs/roadmap.md) — where Kest is going, and what is not built yet.
+- [Changelog](CHANGELOG.md), [Security](SECURITY.md), [Contributing](CONTRIBUTING.md), and [Releasing](docs/releasing.md).
 - [Report schema](schema/report.schema.json) — machine-readable verification reports.
 
 ## Development and validation

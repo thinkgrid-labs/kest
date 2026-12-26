@@ -84,6 +84,20 @@ New files are written next to their destination, compared with what was verified
 puts the old files back. If the process is killed in the middle, the record says `incomplete`; it is not repaired until
 the next build. Files from an earlier build that no longer have a source are reported, not deleted.
 
+## Packages
+
+[packaging](../packaging) turns the program into npm packages and archives.
+
+- **The script in `@kest-sh/cli`** finds the package for the platform, compares its version with its own, and starts the
+  program. Arguments, output, signals and the exit code pass through. If anything is wrong, it exits with 3. It has no
+  setting for another program, because such a setting would be a way around the check.
+- **Linux programs are static**, built with musl. The allocator of musl costs up to three times the CPU time, so these use
+  mimalloc, which tsrs brings along.
+- **The same source gives the same program.** Each one is built twice in different directories and compared. The one that the
+  tests ran is the one that is packed.
+
+[releasing.md](releasing.md) describes a release.
+
 ## Gaps in tsrs
 
 tsrs contains a Rust port of the type-aware rules of [tsgolint](https://github.com/oxc-project/tsgolint). A few fixes

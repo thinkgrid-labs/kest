@@ -5,8 +5,12 @@ Most existing projects fail at first. You do not have to fix everything at once.
 ## 1. Look
 
 ```bash
-kest check
+npm install -D @kest-sh/cli
+npx kest check
 ```
+
+The other commands in this guide are written without `npx`. For React, Next.js, NestJS and others, start with
+[Using Kest with frameworks](frameworks.md).
 
 TypeScript 7 itself rejects some older settings, such as `baseUrl` and `moduleResolution: "node"`. Fix those first. No
 baseline covers them. Also generate what your build generates, such as a database client. [Troubleshooting](troubleshooting.md)

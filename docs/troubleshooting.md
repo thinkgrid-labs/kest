@@ -2,6 +2,17 @@
 
 `kest explain <code>` describes any code in a report, also TypeScript's own.
 
+## Installing and starting
+
+| Message | What to do |
+|---|---|
+| The package `@kest-sh/...` is not installed | Install without `--omit=optional` or `--no-optional`. If `node_modules` was copied from another system, such as into a container, delete it and install there |
+| `@kest-sh/...` is version ..., but `@kest-sh/cli` is ... | Delete `node_modules` and install again |
+| There is no program for ... | The platform is not [supported](installation.md#supported-systems) |
+| No project configuration | Kest looks only in the current directory, not above it. Go to the project, name it with `-p`, or write a first one with `kest init` |
+| macOS or Windows refuses to start a downloaded program | See [Without Node.js](installation.md#without-nodejs) |
+| `kest: command not found` | Use `npx kest`, or a script in `package.json` |
+
 ## Before the first baseline
 
 A baseline does not cover errors that your project already had. These are the usual ones after a change to TypeScript 7:
@@ -48,7 +59,7 @@ same.
 | Time limit | Raise `--timeout`, in seconds. The default is 600 |
 | A function is too large to follow its promises | Split the function that the message names. No option raises this limit |
 | Memory limit | Raise `--memory`, in MiB for each project. The default is 4096. Splitting a project with references lowers it |
-| The built-in policy is not the expected one | Kest was updated. Compare the versions, then update `--expect-policy` |
+| The built-in policy is not the expected one | Kest was updated, or another version is installed. Compare `kest --version`, then update `--expect-policy` or install the right version |
 | A file changed during the run | Something writes to the project, such as a watcher or a formatter. Run again |
 
 Exit code 3 is never a pass. If the compiler crashes, please open an issue with the message.

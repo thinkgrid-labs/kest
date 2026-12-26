@@ -160,6 +160,16 @@ The tool does not make TypeScript sound. It believes what code declares about it
 - Installed declaration files, and declarations in the project: `declare const`, `declare module`, `declare` on a class
   field, additions to global types
 - Overloads: the listed signatures are not compared closely with the function behind them
+- Methods: an object whose method takes only `Order` is accepted where one that takes `unknown` is expected
+
+A promise that is passed to a function counts as handled, whatever the function does with it. After
+`function ignore(value: unknown): void {}`, neither PRM001 nor PRM002 reports `ignore(save())`.
+
+PRM004 is about `return` inside the `try`. A promise that is only started there is missed, and the `catch` does not see its
+failure either: `try { result = load(); } catch { ... } return result;`
+
+COV001 does not look into hidden directories, not even when the project imports JavaScript from there through a hand-written
+declaration, as in `export * from "../.legacy/store.js"`. The same import from any other directory is reported.
 
 A failure that is caught and dropped is not reported, as in `load().catch(() => {})`. Neither is a handler that fails
 itself in a statement, as in `load().catch(() => { throw new Error(); });`.

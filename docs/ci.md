@@ -35,21 +35,21 @@ jobs:
           ref: strict-policy
           path: .trusted
       - run: npm ci --ignore-scripts
-      # No release is published yet, so this builds a commit that you have chosen. It takes a few minutes. Not in the
-      # directory of the project: Cargo would read settings from it, which the pull request can change.
+      # The program from the release, not the one in node_modules: the pull request can change that.
       - run: |
-          rustup toolchain install 1.100.1 --profile minimal
-          cargo +1.100.1 install --locked --git https://github.com/thinkgrid-labs/kest --rev <commit> --root . kest
+          curl -fsSL -o kest.tar.gz "https://github.com/thinkgrid-labs/kest/releases/download/v$VERSION/kest-v$VERSION-linux-x64.tar.gz"
+          echo "$SHA256  kest.tar.gz" | sha256sum --check
+          tar -xzf kest.tar.gz --strip-components 1
         working-directory: ${{ runner.temp }}
+        env:
+          VERSION: 0.1.0
+          SHA256: <the line of this file in SHA256SUMS of the release>
       - run: |
-          "$RUNNER_TEMP/bin/kest" check --trusted .trusted --require-coverage --expect-policy <fingerprint>
+          "$RUNNER_TEMP/kest" check --trusted .trusted --require-coverage --expect-policy <fingerprint>
 ```
 
-To save the time, build the binary once, keep it where a pull request cannot change it, and compare it before each run:
-
-```bash
-echo "<sha256>  $RUNNER_TEMP/kest" | sha256sum --check
-```
+`npx kest check` is shorter, and enough where nobody tries to get around the check. The lockfile then decides which program
+runs, and a pull request can change the lockfile.
 
 While a baseline is in use, add `--migration`. The check then accepts the approved baseline and nothing new.
 
