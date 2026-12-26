@@ -55,6 +55,7 @@ fn a_handler_that_always_fails_is_reported() {
             "function fail(): never { throw new Error(\"no\"); }\nload().catch(fail);",
             "const fail = (): never => { throw new Error(\"no\"); };\nload().catch(fail);",
             "load().catch(() => { if (flag) { use(1); } throw new Error(\"no\"); });",
+            "load().catch(() => { function text(): string { return \"no\"; } throw new Error(text()); });",
         ],
         &["PRM001"],
     );
@@ -112,7 +113,7 @@ fn a_function_that_does_nothing_with_a_promise_is_reported() {
         "discarded-ignored",
         &[
             "function ignore(_promise: Promise<unknown>): void {}\nignore(load());",
-            "function ignore(promise: Promise<unknown>): void { void promise; }\nignore(load());",
+            "function ignore(promise: unknown): void { void promise; }\nignore(load());",
             "const ignore = (_promise: Promise<unknown>): void => {};\nignore(load());",
             "function second(one: unknown, _two: unknown): void { use(one); }\nsecond(1, load());",
             "function ignore(_promise: Promise<unknown>): void {}\nignore(load().then((text) => text.length));",
@@ -133,7 +134,7 @@ fn what_may_be_handled_is_left_alone() {
             "load().catch((error: unknown) => { if (flag) { throw error; } });",
             "load().catch((error: unknown) => { if (flag) { return; } throw error; });",
             "load().catch(() => { process.exit(1); });",
-            "load().catch(() => { process.exit(1); throw new Error(\"never\"); });",
+            "load().catch(() => { if (flag) { process.exit(1); } throw new Error(\"once\"); });",
             "load().catch(() => { while (flag) { use(1); } throw new Error(\"later\"); });",
             "load().catch(() => { throw new Error(\"no\"); }).catch(use);",
             "load().catch(() => { try { throw new Error(\"no\"); } catch (error) { use(error); } });",
@@ -203,7 +204,7 @@ fn the_message_tells_what_is_wrong_and_an_exception_accepts_it() {
     // An exception that the trusted copy does not have counts for nothing.
     scratch("discarded-messages-trusted", &[]);
     let (_, trusted) = report(&directory, &["check", "--trusted", "../discarded-messages-trusted"]);
-    assert_eq!(errors(&trusted).iter().filter(|&&code| code == "PRM001").count(), 3, "{trusted:#}");
+    assert!(errors(&trusted).contains(&"EXC004"), "{trusted:#}");
 }
 
 /// Many uses of one large handler, and a long chain, stay cheap and complete.

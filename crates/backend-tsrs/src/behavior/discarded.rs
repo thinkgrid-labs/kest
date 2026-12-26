@@ -192,16 +192,20 @@ impl Outcomes<'_, '_> {
             match statement.kind() {
                 Kind::ThrowStatement => return true,
                 Kind::ReturnStatement => return statement.expression().is_some_and(|value| self.is_rejection(value)),
+                Kind::FunctionDeclaration => continue,
                 _ => {}
             }
-            let (mut nodes, mut can_end) = (1_usize, false);
+            let may_end = |node: P<Node>| {
+                matches!(
+                    node.kind(),
+                    Kind::ReturnStatement | Kind::WhileStatement | Kind::DoStatement | Kind::ForStatement
+                )
+            };
+            let (mut nodes, mut can_end) = (1_usize, may_end(statement));
             let mut calls = Vec::new();
             below(statement, &mut |node| {
                 nodes = nodes.saturating_add(1);
-                can_end |= matches!(
-                    node.kind(),
-                    Kind::ReturnStatement | Kind::WhileStatement | Kind::DoStatement | Kind::ForStatement
-                );
+                can_end |= may_end(node);
                 if node.kind() == Kind::CallExpression {
                     calls.push(node);
                 }

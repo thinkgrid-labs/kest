@@ -158,7 +158,7 @@ fn javascript_behind_a_declaration_is_named_when_it_is_imported() {
         ("cache", "export { a } from \"../.cache/store.js\";", ".cache/store.d.ts", ".cache/store.js"),
         ("dist", "export { a } from \"../build/store.js\";", "build/store.d.ts", "build/store.js"),
     ] {
-        let config = TSCONFIG.replacen("\"rootDir\": \"src\", ", "", 1);
+        let config = TSCONFIG.replacen("\"rootDir\": \"src\"", "\"rootDir\": \".\"", 1);
         let given =
             [("tsconfig.json", config.as_str()), ("src/index.ts", index), (declaration, types), (source, script)];
         let directory = scratch(&format!("described-{name}"), &given);
@@ -205,7 +205,7 @@ fn declarations_without_unchecked_javascript_are_fine() {
             &[("src/index.ts", import), (".legacy/store.ts", "export const a = 1;"), (".legacy/store.js", script)],
         ),
     ];
-    let config = TSCONFIG.replacen("\"rootDir\": \"src\", ", "", 1);
+    let config = TSCONFIG.replacen("\"rootDir\": \"src\"", "\"rootDir\": \".\"", 1);
     for (name, given) in cases {
         let given: Vec<_> = given.iter().copied().chain([("tsconfig.json", config.as_str())]).collect();
         let directory = scratch(&format!("described-fine-{name}"), &given);
@@ -222,7 +222,7 @@ fn javascript_behind_a_link_is_named() {
         ("src/index.ts", "export { a } from \"./link/store.js\";"),
         ("legacy/store.d.ts", "export declare const a: number;\n"),
         ("legacy/store.js", "export const a = JSON.parse(\"1\");\n"),
-        ("tsconfig.json", &TSCONFIG.replacen("\"rootDir\": \"src\", ", "", 1)),
+        ("tsconfig.json", &TSCONFIG.replacen("\"rootDir\": \"src\"", "\"rootDir\": \".\"", 1)),
     ];
     let directory = scratch("described-link", &given);
     std::os::unix::fs::symlink("../legacy", directory.join("src/link")).unwrap();
