@@ -4,7 +4,7 @@
 //! What a name means is always looked up. A function that is called `setTimeout` or an object that is called `console`
 //! counts as the one of the platform only if it is declared there.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use tsrs_ast::{Kind, Node, OuterExpressionKinds, Symbol};
 use tsrs_checker::{Type, TypeFlags};
@@ -42,10 +42,6 @@ pub(super) struct Outcomes<'a, 'c> {
     ignored: HashMap<(P<Node>, usize), bool>,
     /// Whether a function always fails when it is a handler.
     pub(super) failing: HashMap<P<Node>, bool>,
-    /// Whether a method only works on its object.
-    pub(super) unbound: HashMap<P<Node>, bool>,
-    /// The members that each class assigns itself. None if it could assign any of them.
-    pub(super) assigned: HashMap<P<Node>, Option<HashSet<&'static str>>>,
 }
 
 /// `value` without parentheses and type assertions.
@@ -111,8 +107,6 @@ impl<'a, 'c> Outcomes<'a, 'c> {
             waiting: HashMap::new(),
             ignored: HashMap::new(),
             failing: HashMap::new(),
-            unbound: HashMap::new(),
-            assigned: HashMap::new(),
         }
     }
 
