@@ -1,6 +1,24 @@
 # Installing Kest
 
+> **Not published yet.** The packages `@kest-sh/cli` and the archives come with version 0.1.0, which is planned after
+> milestone M4. See the [roadmap](roadmap.md). Until then, build Kest [from source](#from-source).
+
+## From source
+
+Install [rustup](https://rustup.rs/), CMake and a C compiler. The Rust version is pinned in the repository. The first
+build takes some minutes.
+
+```bash
+git clone https://github.com/thinkgrid-labs/kest.git && cd kest
+cargo install --locked --path crates/cli
+kest --version
+```
+
+In your project, write `kest check` where the guides say `npx kest check`.
+
 ## With a package manager
+
+From version 0.1.0 on:
 
 ```bash
 npm install -D @kest-sh/cli     # npx kest check
@@ -24,7 +42,7 @@ installation, so `--ignore-scripts` works. `--omit=optional` and `--no-optional`
 
 ## Without Node.js
 
-Each [release](https://github.com/thinkgrid-labs/kest/releases) has an archive with the program for each platform. It is
+From version 0.1.0 on, each [release](https://github.com/thinkgrid-labs/kest/releases) has an archive with the program for each platform. It is
 one file and needs nothing else.
 
 ```bash
@@ -58,17 +76,9 @@ Every release is installed and run on these before it is published. Others may w
 
 The Linux programs are static. They need no particular C library, so there are no separate packages for Alpine.
 
-## From source
-
-Install [rustup](https://rustup.rs/), CMake and a C compiler. The Rust version is pinned in the repository. The first
-build takes some minutes.
-
-```bash
-git clone https://github.com/thinkgrid-labs/kest.git && cd kest
-cargo install --locked --path crates/cli
-```
-
 ## Updating
+
+From source, run `git pull` and `cargo install` again. Once the packages exist:
 
 ```bash
 npm install -D @kest-sh/cli@latest
