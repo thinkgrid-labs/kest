@@ -125,7 +125,7 @@ pub struct Coverage {
     /// Absolute paths of the sources that belong to the project, not to a dependency or the standard library.
     pub project_files: Vec<String>,
     /// Absolute paths of sources that the project uses and nothing checks: JavaScript that it imports although the
-    /// compiler leaves JavaScript out, and TypeScript in installed packages. Packages normally ship compiled code, so
+    /// compiler leaves JavaScript out or knows only its declaration, and TypeScript in installed packages. Packages normally ship compiled code, so
     /// source there may be the project's own, moved out of sight.
     pub foreign_sources: Vec<String>,
     /// Whether findings were dropped because there were more than [`MAX_FINDINGS`].

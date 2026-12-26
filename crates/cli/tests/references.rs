@@ -123,6 +123,26 @@ fn a_project_without_sources_does_not_stop_the_others() {
     assert_eq!(report(&directory, &["check", "-p", "data"]).0, 3);
 }
 
+/// Each project names the JavaScript that it imports, and the output of a referenced project is not taken for some.
+#[test]
+fn javascript_behind_a_declaration_is_named_in_its_own_project() {
+    let base = "export { load } from \"./.legacy/store.js\";\n";
+    let directory = pair("references-described", base);
+    write(&directory, "base/src/.legacy/store.d.ts", "export declare const load: () => number;\n");
+    assert_eq!(report(&directory, &["check"]).1["uncovered"], serde_json::json!([]));
+    write(&directory, "base/src/.legacy/store.js", "export const load = () => JSON.parse(\"1\");\n");
+    let (code, found) = report(&directory, &["check", "--require-coverage"]);
+    assert_eq!((code, errors(&found)), (1, vec!["COV001"]), "{found:#}");
+    assert_eq!(found["uncovered"], serde_json::json!(["base/src/.legacy/store.js"]));
+
+    // Built, so that `dist` holds JavaScript and declarations.
+    let directory = pair("references-built", GOOD);
+    for _ in 0..2 {
+        let (code, found) = report(&directory, &["build", "--require-coverage"]);
+        assert_eq!((code, &found["uncovered"]), (0, &serde_json::json!([])), "{found:#}");
+    }
+}
+
 #[cfg(unix)]
 fn link(from: &Path, to: &str) {
     fs::create_dir_all(from.parent().unwrap()).unwrap();

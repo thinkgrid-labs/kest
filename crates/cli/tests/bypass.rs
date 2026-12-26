@@ -137,6 +137,103 @@ fn javascript_beside_checked_sources_is_named() {
     assert!(errors(&found).contains(&"ANY002"), "{found:#}");
 }
 
+/// A declaration written by hand says what JavaScript is meant to do, and checks none of it. Where the file is, or how it
+/// gets there, makes no difference.
+#[test]
+fn javascript_behind_a_declaration_is_named_when_it_is_imported() {
+    let types = "export declare const a: number;\n";
+    let script = "export const a = JSON.parse(\"1\");\n";
+    for (name, index, declaration, source) in [
+        ("reexport", "export { a } from \"../.legacy/store.js\";", ".legacy/store.d.ts", ".legacy/store.js"),
+        ("all", "export * from \"../.legacy/store.js\";", ".legacy/store.d.ts", ".legacy/store.js"),
+        ("effect", "import \"../.legacy/store.js\";\nexport {};", ".legacy/store.d.ts", ".legacy/store.js"),
+        (
+            "dynamic",
+            "export const a = async (): Promise<number> => (await import(\"../.legacy/store.js\")).a;",
+            ".legacy/store.d.ts",
+            ".legacy/store.js",
+        ),
+        ("inside", "export { a } from \"./.legacy/store.js\";", "src/.legacy/store.d.ts", "src/.legacy/store.js"),
+        ("module", "export { a } from \"../.legacy/store.mjs\";", ".legacy/store.d.mts", ".legacy/store.mjs"),
+        ("cache", "export { a } from \"../.cache/store.js\";", ".cache/store.d.ts", ".cache/store.js"),
+        ("dist", "export { a } from \"../build/store.js\";", "build/store.d.ts", "build/store.js"),
+    ] {
+        let config = TSCONFIG.replacen("\"rootDir\": \"src\", ", "", 1);
+        let given =
+            [("tsconfig.json", config.as_str()), ("src/index.ts", index), (declaration, types), (source, script)];
+        let directory = scratch(&format!("described-{name}"), &given);
+        let (code, lenient) = report(&directory, &["check"]);
+        assert_eq!((code, &lenient["uncovered"]), (0, &serde_json::json!([source])), "{name}: {lenient:#}");
+        let (code, strict) = report(&directory, &["build", "--require-coverage"]);
+        assert_eq!((code, errors(&strict)), (1, vec!["COV001"]), "{name}");
+        assert!(!directory.join("dist").exists(), "{name}");
+    }
+}
+
+/// What does not run, is checked, or belongs to an installed package is not named.
+#[test]
+fn declarations_without_unchecked_javascript_are_fine() {
+    let types = "export declare const a: number;\n";
+    let script = "export const a = JSON.parse(\"1\");\n";
+    let package = "{ \"name\": \"lib\", \"version\": \"1.0.0\", \"type\": \"module\", \"exports\": \"./index.js\" }";
+    let import = "export { a } from \"../.legacy/store.js\";";
+    let cases: [(&str, &[(&str, &str)]); 5] = [
+        (
+            "unused",
+            &[("src/index.ts", "export const b = 1;"), (".legacy/store.d.ts", types), (".legacy/store.js", script)],
+        ),
+        ("types-only", &[("src/index.ts", import), (".legacy/store.d.ts", types)]),
+        (
+            "type-import",
+            &[
+                ("src/index.ts", "import type { a } from \"../.legacy/store.js\";\nexport type A = typeof a;"),
+                (".legacy/store.d.ts", types),
+                (".legacy/store.js", script),
+            ],
+        ),
+        (
+            "installed",
+            &[
+                ("src/index.ts", "export { a } from \"lib\";"),
+                ("node_modules/lib/package.json", package),
+                ("node_modules/lib/index.d.ts", types),
+                ("node_modules/lib/index.js", script),
+            ],
+        ),
+        (
+            "compiled",
+            &[("src/index.ts", import), (".legacy/store.ts", "export const a = 1;"), (".legacy/store.js", script)],
+        ),
+    ];
+    let config = TSCONFIG.replacen("\"rootDir\": \"src\", ", "", 1);
+    for (name, given) in cases {
+        let given: Vec<_> = given.iter().copied().chain([("tsconfig.json", config.as_str())]).collect();
+        let directory = scratch(&format!("described-fine-{name}"), &given);
+        let (code, found) = report(&directory, &["check", "--require-coverage"]);
+        assert_eq!((code, &found["uncovered"]), (0, &serde_json::json!([])), "{name}: {found:#}");
+    }
+}
+
+/// A link is another way to the same file.
+#[cfg(unix)]
+#[test]
+fn javascript_behind_a_link_is_named() {
+    let given = [
+        ("src/index.ts", "export { a } from \"./link/store.js\";"),
+        ("legacy/store.d.ts", "export declare const a: number;\n"),
+        ("legacy/store.js", "export const a = JSON.parse(\"1\");\n"),
+        ("tsconfig.json", &TSCONFIG.replacen("\"rootDir\": \"src\", ", "", 1)),
+    ];
+    let directory = scratch("described-link", &given);
+    std::os::unix::fs::symlink("../legacy", directory.join("src/link")).unwrap();
+    let (code, found) = report(&directory, &["check", "--require-coverage"]);
+    assert_eq!((code, errors(&found)), (1, vec!["COV001"]), "{found:#}");
+    assert_eq!(found["uncovered"].as_array().unwrap().len(), 1, "{found:#}");
+    // A link to itself ends.
+    std::os::unix::fs::symlink(".", directory.join("legacy/again")).unwrap();
+    assert_eq!(report(&directory, &["check", "--require-coverage"]).0, 1);
+}
+
 /// Imported, so part of the program even though the config excludes it.
 #[test]
 fn an_excluded_file_that_is_used_is_checked() {

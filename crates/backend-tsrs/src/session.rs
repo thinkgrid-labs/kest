@@ -9,10 +9,12 @@ use kest_core::{
     Analysis, Artifact, ArtifactSink, BackendError, Check, DeclarationSink, Description, Finding, FindingKind, Input,
     MAX_FINDINGS, Mode, ProjectRequest, ProvisionalDeclaration, Session,
 };
-use tsrs_ast::SourceFile;
+use tsrs_ast::{Node, SourceFile};
+use tsrs_compiler::projectreferencefilemapper::resolution_host_for;
 use tsrs_compiler::{Checker, Context, EmitOnly, EmitOptions, Program, ProgramOptions, WriteFileData};
-use tsrs_core::{CompilerOptions, P, tspath};
+use tsrs_core::{CompilerOptions, P, Tristate, tspath};
 use tsrs_lint::engine::ConfigHost;
+use tsrs_module::{DefaultResolver, ResolverOptions};
 use tsrs_tsoptions::ParsedCommandLine;
 use tsrs_vfs::{FS, bundled, osvfs};
 
@@ -188,16 +190,16 @@ impl TsrsSession {
     /// declarations of referenced projects, which are verified as projects of their own.
     fn project_files(&self, program: &'static Program) -> Vec<P<SourceFile>> {
         let sources = program.get_source_files().iter().copied();
-        sources
-            .filter(|&file| {
-                !(tsrs_ast::is_json_source_file(file)
-                    || program.is_source_file_default_library(file.path())
-                    || self.overlay.contains(file.file_name())
-                    || is_installed(program, file)
-                    // The built declarations of another package in the same repository.
-                    || (file.is_declaration_file() && program.is_source_file_from_external_library(file)))
-            })
-            .collect()
+        sources.filter(|&file| self.is_own(file, program)).collect()
+    }
+
+    fn is_own(&self, file: P<SourceFile>, program: &'static Program) -> bool {
+        !(tsrs_ast::is_json_source_file(file)
+            || program.is_source_file_default_library(file.path())
+            || self.overlay.contains(file.file_name())
+            || is_installed(program, file)
+            // The built declarations of another package in the same repository.
+            || (file.is_declaration_file() && program.is_source_file_from_external_library(file)))
     }
 
     /// Compiler errors of the project as it is configured, with its suppressions honored.
@@ -242,20 +244,50 @@ impl TsrsSession {
         Ok(found.unfinished)
     }
 
-    /// JavaScript that a project file imports and the program does not contain, because the project leaves `allowJs` off.
-    /// `import "./setup.js"` says nothing about it, not even that it has no types.
-    fn unchecked_imports(&self, program: &'static Program, files: &[P<SourceFile>]) -> BTreeSet<String> {
+    /// Sources that a project file imports and nothing checks.
+    ///
+    /// Without `allowJs` the compiler leaves JavaScript out, and says nothing about `import "./setup.js"`, not even that it
+    /// has no types. And where it finds a declaration it looks no further, so what runs is asked for separately.
+    fn unchecked_imports(
+        &self,
+        program: &'static Program,
+        files: &[P<SourceFile>],
+    ) -> Result<BTreeSet<String>, BackendError> {
         let imports = files.iter().filter_map(|file| program.get_resolved_modules().get(file.path())).flatten();
-        imports
-            .map(|(_, module)| module.resolved_file_name)
-            .filter(|name| {
-                is_javascript(name)
-                    && !is_installed_name(program, name)
-                    && !self.overlay.contains(name)
-                    && program.get_source_file(name).is_none()
-            })
-            .map(str::to_owned)
-            .collect()
+        let mut found: BTreeSet<&str> =
+            imports.map(|(_, module)| module.resolved_file_name).filter(|name| is_javascript(name)).collect();
+
+        let mut resolver = None;
+        for &file in files.iter().filter(|file| !file.is_declaration_file()) {
+            for &name in file.imports() {
+                if tsrs_ast::is_part_of_type_only_import_or_export_declaration(name)
+                    || !self.is_described(name, file, program)
+                {
+                    continue;
+                }
+                let resolver = resolver.get_or_insert_with(|| runtime_resolver(program));
+                let mode = program.get_mode_for_usage_location(file, name);
+                let (module, _) = resolver
+                    .resolve_module_name(name.text(), file.file_name(), mode, None)
+                    .map_err(BackendError::Failed)?;
+                found.insert(module.resolved_file_name);
+            }
+        }
+        let is_unchecked = |name: &&str| {
+            (is_javascript(name) || is_typescript(name))
+                && !is_installed_name(program, name)
+                && !self.overlay.contains(name)
+                && program.get_source_file(name).is_none()
+        };
+        Ok(found.into_iter().filter(is_unchecked).map(str::to_owned).collect())
+    }
+
+    /// Whether the compiler knows the module that `file` imports as `name` only by a declaration of this project.
+    fn is_described(&self, name: P<Node>, file: P<SourceFile>, program: &'static Program) -> bool {
+        program
+            .get_resolved_module_from_module_specifier(file, name)
+            .and_then(|module| program.get_source_file(module.resolved_file_name))
+            .is_some_and(|found| found.is_declaration_file() && self.is_own(found, program))
     }
 
     /// Reports each project file that imports an approved type test: such a file is allowed errors because nothing
@@ -369,7 +401,7 @@ impl TsrsSession {
             .iter()
             .filter(|&&file| is_installed(program, file) && is_typescript_source(file))
             .map(|file| file.file_name().to_owned())
-            .chain(self.unchecked_imports(program, &files))
+            .chain(self.unchecked_imports(program, &files)?)
             .collect();
 
         // Before anything asks for diagnostics: this also removes the directives the compiler would honor.
@@ -426,9 +458,19 @@ fn is_javascript(name: &str) -> bool {
     [".js", ".jsx", ".mjs", ".cjs"].iter().any(|extension| name.ends_with(extension))
 }
 
+fn is_typescript(name: &str) -> bool {
+    [".ts", ".tsx", ".mts", ".cts"].iter().any(|extension| name.ends_with(extension))
+}
+
 fn is_typescript_source(file: P<SourceFile>) -> bool {
-    !file.is_declaration_file()
-        && [".ts", ".tsx", ".mts", ".cts"].iter().any(|extension| file.file_name().ends_with(extension))
+    !file.is_declaration_file() && is_typescript(file.file_name())
+}
+
+/// Finds modules as the compiler does, but looks for what runs and not for what describes it.
+fn runtime_resolver(program: &'static Program) -> DefaultResolver<'static> {
+    let mut options = (*program.options()).clone();
+    options.no_dts_resolution = Tristate::True;
+    tsrs_module::new_resolver(ResolverOptions::new(resolution_host_for(Arc::clone(program.host())), P::new(options)))
 }
 
 fn utf8(path: &Path) -> Result<String, BackendError> {
