@@ -9,7 +9,7 @@ use crate::exceptions::{Acceptances, Ledger};
 use crate::rule::Rule;
 
 /// Version of the rule set, in every machine-readable report. Raise it when a rule or locked flag changes.
-pub const VERSION: &str = "0.6";
+pub const VERSION: &str = "0.7";
 
 /// A compiler flag the policy controls.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

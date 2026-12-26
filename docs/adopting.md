@@ -5,11 +5,11 @@ Most existing projects fail at first. You do not have to fix everything at once.
 ## 1. Look
 
 ```bash
-npm install -D @kest-sh/cli
-npx kest check
+kest check
 ```
 
-The other commands in this guide are written without `npx`. For React, Next.js, NestJS and others, start with
+The npm packages are not published yet, so [build Kest from source](installation.md#from-source) first. Once they are, it
+is `npm install -D @kest-sh/cli` and `npx kest check`. For React, Next.js, NestJS and others, start with
 [Using Kest with frameworks](frameworks.md).
 
 TypeScript 7 itself rejects some older settings, such as `baseUrl` and `moduleResolution: "node"`. Fix those first. No
@@ -31,7 +31,7 @@ This writes `strict-baseline.json`. From then on only new violations fail.
 - When you fix a violation, its entry becomes an error. `kest baseline --shrink` removes it. Nothing adds to
   an existing baseline.
 - A new version of Kest can report more. If so, fix what is new, or delete the baseline and write a new one. Policy 0.6
-  added PRM003 and PRM004.
+  added PRM003 and PRM004. Policy 0.7 finds more with PRM001, PRM002, PRM003 and COV001.
 - It ends on the given date, at most a year away.
 
 When the baseline is empty, delete it and drop `--migration`.

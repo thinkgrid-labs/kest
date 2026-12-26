@@ -61,6 +61,28 @@ router.get("/articles", (request, response, next) => {
 Here the line that handles the failure is in plain sight. Kest still trusts the handler itself: if `next` fails, that
 failure is lost as well.
 
+Each side of a condition counts, as in `const run: () => void = isReady ? async () => { ... } : () => {}`, and so do both
+sides of `??` and `||`.
+
+### Handlers that handle nothing
+
+A `.catch(...)` is no help if the handler fails as well. PRM001 reports the two cases that the code proves:
+
+```ts
+load().catch((error) => { throw new Error("Failed", { cause: error }); }); // Always fails, so nothing is handled.
+load().catch(this.log.add); // `add` uses `this`, which is `undefined` here. Write `(error) => { this.log.add(error); }`
+```
+
+The second one is reported only for a method written out in a class of the project, and only if nothing in the class could
+bind it: no decorator, no base class, no assignment to it, and `this` is not handed to anything in the constructor.
+
+A promise passed to a function that never touches it is reported too, as PRM001, or as PRM003 if it is in a variable:
+
+```ts
+function ignore(_promise: Promise<unknown>): void {}
+ignore(save());
+```
+
 ### Promises in variables
 
 A promise that fails while nothing handles it is an unhandled rejection. Node.js then ends the process, and it makes no
@@ -87,8 +109,9 @@ Start both where they are awaited together, or one after the other:
 const [orders, user] = await Promise.all([loadOrders(), loadUser()]);
 ```
 
-These count as looking at the promise: `await`, `return`, `.then` and `.catch`, passing it to a function, and storing
-it elsewhere. Mentioning it does not, as in `if (orders)`, `typeof orders` or `void orders`. `orders.catch(handler)`
+These count as looking at the promise: `await`, `return`, `.then` and `.catch`, passing it to a function that uses it, and
+storing it elsewhere. Mentioning it does not, as in `if (orders)`, `typeof orders` or `void orders`. A second name, as in
+`const same = orders`, does not either: the promise is followed under both. `orders.catch(handler)`
 gives a new promise, which fails if `handler` does. So that one has to be handled as well, unless the handler plainly
 cannot fail, like `() => {}`.
 
@@ -138,11 +161,16 @@ COV001 names, in the directory of the root `tsconfig.json` and below:
 
 - TypeScript that no checked project includes
 - TypeScript in an installed package that the project imports
-- JavaScript that the project imports, that lies in a directory with checked sources, or that a hand-written declaration
-  describes. With `allowJs`, JavaScript that the project includes is checked like TypeScript
+- JavaScript that lies in a directory with checked sources, or beside a hand-written declaration. With `allowJs`,
+  JavaScript that the project includes is checked like TypeScript
 
-It does not name JavaScript in a directory of its own, in the directory of a package (`eslint.config.js`), or beside a
-source of the same name, which is taken for compiled output. It never looks into hidden directories, and knows nothing of
+And wherever it is, also in a hidden directory or behind a link:
+
+- JavaScript that a checked source imports, whether or not a hand-written declaration describes it. The declaration says
+  what the code is meant to do. Nothing compares the two
+
+It does not name JavaScript that nothing imports in a directory of its own, in a hidden directory, in the directory of a
+package (`eslint.config.js`), or beside a source of the same name, which is taken for compiled output. It knows nothing of
 other languages such as `.vue`. In a project whose framework runs JavaScript files by their place, such as Next.js, turn
 on `allowJs` and include them.
 
@@ -162,27 +190,32 @@ The tool does not make TypeScript sound. It believes what code declares about it
 - Overloads: the listed signatures are not compared closely with the function behind them
 - Methods: an object whose method takes only `Order` is accepted where one that takes `unknown` is expected
 
-A promise that is passed to a function counts as handled, whatever the function does with it. After
-`function ignore(value: unknown): void {}`, neither PRM001 nor PRM002 reports `ignore(save())`.
+A promise that is passed to a function counts as handled if the function mentions it at all, or if Kest cannot see its
+body. `function log(value: unknown): void { console.log(value); }` handles nothing, and `log(save())` is not reported.
 
-PRM004 is about `return` inside the `try`. A promise that is only started there is missed, and the `catch` does not see its
-failure either: `try { result = load(); } catch { ... } return result;`
+PRM004 is about `return` inside the `try`. A promise that is only started there is not reported, although the `catch` does
+not see its failure: `try { result = load(new URL(text)); } catch { ... } return result;` The caller still gets the failure,
+and catching only what `new URL` throws can be what is meant.
 
-COV001 does not look into hidden directories, not even when the project imports JavaScript from there through a hand-written
-declaration, as in `export * from "../.legacy/store.js"`. The same import from any other directory is reported.
+COV001 follows `import`, `export ... from` and `import("...")` with a fixed text. It does not see JavaScript that is
+started in another way, such as `new Worker(path)`, `createRequire(...)` or `import(name)`. JavaScript in an installed
+package, or in another package of the repository that ships it with declarations, is taken as published code.
 
-A failure that is caught and dropped is not reported, as in `load().catch(() => {})`. Neither is a handler that fails
-itself in a statement, as in `load().catch(() => { throw new Error(); });`.
+A failure that is caught and dropped is not reported, as in `load().catch(() => {})`. Neither is a handler
 
-PRM002 does not look at each side of a condition: `const run: () => void = isReady ? async () => { ... } : () => {}` is
-missed.
+- that can fail but need not, as in `load().catch(() => save())` or `load().catch(async () => { await save(); })`
+- that throws only under a condition
+- that is a method of an interface, an installed package or an object literal, as in `load().catch(this.logger.error)` with
+  a `Logger` from a library. Many of these work without their object, and the types do not say which
+- of a promise that is awaited or returned, since its failure still reaches the caller
 
 PRM003 is about variables of one function. It says nothing about a promise
 
 - in a property, a class field, a variable outside of the function, or one that an inner function uses
-- that also has another name (`const same = orders`), or was passed to a function, whatever that does with it
+- that was passed to a function which mentions it, or whose body is not known
 - in a variable that can also be empty, such as `let orders: Promise<Order[]> | undefined`
-- in a list, except the one that `.map(...)` returns. A list counts as looked at once anything uses it
+- in a list, except one that `.map(...)` returns, one that is written out (`[a(), b()]`), and one that the function fills
+  with `push`. A list counts as looked at once anything else uses it
 - of a type that only behaves like a promise, such as `PromiseLike` or the queries of some database libraries
 - made by `new Promise(...)`, or by a function of the project, that does not show how it can fail
 - that is lost because a call between its start and its `await` throws an error

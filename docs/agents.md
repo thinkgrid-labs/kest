@@ -44,7 +44,7 @@ kest check --format json | jq --raw-output \
 The format is described by [report.schema.json](../schema/report.schema.json).
 
 What Kest does not find is in the [known gaps](rules.md#known-gaps). An agent that wants to get around it can. In a review, look
-for new type guards, overloads, `declare`, JavaScript files and hidden directories.
+for new type guards, overloads, `declare` and JavaScript files.
 
 ## Checking the work
 
@@ -67,8 +67,12 @@ A hook can be skipped, and an agent can edit it. In CI, use the command from [th
 | A new exception, a later date, a higher count, an approved function, a larger baseline | EXC004 with `--trusted` |
 | `// eslint-disable` and similar comments | No effect |
 | Hiding a promise in a variable, `const p = save();` | PRM003 |
-| Moving code to JavaScript with a hand-written `.d.ts` | COV001, an error with `--require-coverage`. **Not found** in a directory whose name starts with a dot |
-| Passing a promise to a function that ignores it, or giving it a second name | **Not found.** Look for it in review |
+| Moving code to JavaScript with a hand-written `.d.ts`, in any directory | COV001, an error with `--require-coverage` |
+| Giving a promise a second name, or passing it to a function that never touches it | PRM001 or PRM003 |
+| `load().catch(() => { throw error; })`, or a method without its object as the handler | PRM001 |
+| `flag ? async () => { ... } : () => {}` where nobody waits | PRM002 |
+| Passing a promise to a function that only logs it, or storing it in an object | **Not found.** Look for it in review |
+| Starting JavaScript by a path, as in `new Worker(path)` | **Not found.** Look for it in review |
 | Emptying a `catch`, `load().catch(() => {})` | **Not found.** Look for it in review |
 | A type guard, an overload or a `declare` that is not true | **Not found.** Look for it in review |
 | Deleting the check, the test or the feature | **Not found.** That needs the [repository settings](ci.md#repository-settings) |

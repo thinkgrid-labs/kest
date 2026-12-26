@@ -67,8 +67,20 @@ PRM003 needs more than the type of an expression: it asks what happens to a prom
 4. **Judge.** [outcome.rs](../crates/backend-tsrs/src/behavior/outcome.rs) decides whether a promise can fail and whether an
    `await` waits. What it does not know is not reported.
 
-It does not follow values through other functions. The gaps that follow from this are in
-[rules.md](rules.md#known-gaps).
+A promise can have several names. A name that is given up loses nothing as long as another one is left, so only the end of
+the last one counts.
+
+It does not follow values through other functions. It asks one question about a function whose body is in sight: does it
+mention this parameter at all? [discarded.rs](../crates/backend-tsrs/src/behavior/discarded.rs) asks two more about a
+handler: does it always throw, and is it a method that needs its object? Each answer is kept, so a function is read once.
+The gaps that follow from this are in [rules.md](rules.md#known-gaps).
+
+## Finding what runs
+
+Where a declaration describes a module, the compiler looks no further. For each import that ends at a declaration of the
+project, [session.rs](../crates/backend-tsrs/src/session.rs) therefore resolves the same name again, with the same settings
+but without declarations. What it finds is what runs. If nothing checks that file, it is COV001. So the answer depends on
+what is imported and not on the name of a directory, and no directory has to be searched for it.
 
 ## Writing output
 
