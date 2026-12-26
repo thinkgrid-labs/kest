@@ -326,8 +326,8 @@ impl Rule {
             }
             Self::UnhandledPromise => {
                 "`await` it, return it, or attach a rejection handler with `.catch(...)`. `void` does not handle a \
-                 rejection, and neither does a handler that fails itself. Call a method on its object, as in \
-                 `(error) => { log.add(error); }`."
+                 rejection, and neither does a handler that always fails. If the handler is a method, call it on its \
+                 object, as in `(error) => { log.add(error); }`. Kest does not check that."
             }
             Self::MisusedPromise => {
                 "`await` the promise before testing it. For a callback or event handler, pass a synchronous function \
