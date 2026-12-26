@@ -69,10 +69,11 @@ A hook can be skipped, and an agent can edit it. In CI, use the command from [th
 | Hiding a promise in a variable, `const p = save();` | PRM003 |
 | Moving code to JavaScript with a hand-written `.d.ts`, in any directory | COV001, an error with `--require-coverage` |
 | Giving a promise a second name, or passing it to a function that never touches it | PRM001 or PRM003 |
-| `load().catch(() => { throw error; })`, or a method without its object as the handler | PRM001 |
+| `load().catch(() => { throw error; })` | PRM001 |
 | `flag ? async () => { ... } : () => {}` where nobody waits | PRM002 |
 | Passing a promise to a function that only logs it, or storing it in an object | **Not found.** Look for it in review |
 | Starting JavaScript by a path, as in `new Worker(path)` | **Not found.** Look for it in review |
+| A method without its object as the handler, `load().catch(log.add)` | **Not found.** Look for it in review |
 | Emptying a `catch`, `load().catch(() => {})` | **Not found.** Look for it in review |
 | A type guard, an overload or a `declare` that is not true | **Not found.** Look for it in review |
 | Deleting the check, the test or the feature | **Not found.** That needs the [repository settings](ci.md#repository-settings) |
