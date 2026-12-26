@@ -4,6 +4,8 @@
 //! on. Both are right as a rule and wrong where the function is written out and shows the opposite: a handler that always
 //! fails itself, or a function that never touches the promise it is given.
 
+use std::collections::HashSet;
+
 use tsrs_ast::{Kind, Node};
 use tsrs_core::P;
 use tsrs_lint::rule::RuleContext;
@@ -258,21 +260,33 @@ impl Outcomes<'_, '_> {
         if !self.spend(nodes) || !uses_this {
             return false;
         }
-        let (mut nodes, mut can_bind) = (0_usize, false);
+        if !self.assigned.contains_key(&class) {
+            let assigned = self.assigned_in(class);
+            self.assigned.insert(class, assigned);
+        }
+        self.assigned.get(&class).is_some_and(|assigned| assigned.as_ref().is_some_and(|names| !names.contains(name)))
+    }
+
+    /// The members that `class` assigns. None if it could assign any of them.
+    fn assigned_in(&mut self, class: P<Node>) -> Option<HashSet<&'static str>> {
+        let (mut nodes, mut any, mut names) = (0_usize, false, HashSet::new());
         below(class, &mut |node| {
             nodes = nodes.saturating_add(1);
             if node.kind() == Kind::ThisKeyword {
-                can_bind |= if receives(node) {
-                    is_assigned(node, name)
+                if receives(node) {
+                    if let Some(target) = assigned_member(node) {
+                        any |= target.kind() == Kind::ElementAccessExpression;
+                        names.extend(target.name().map(|name| name.text()));
+                    }
                 } else {
                     // `autoBind(this)`. Other methods run later.
-                    tsrs_ast::get_containing_function(node)
-                        .is_none_or(|function| function.kind() != Kind::MethodDeclaration)
-                };
+                    any |= tsrs_ast::get_containing_function(node)
+                        .is_none_or(|function| function.kind() != Kind::MethodDeclaration);
+                }
             }
-            true
+            !any
         });
-        self.spend(nodes) && !can_bind
+        (self.spend(nodes) && !any).then_some(names)
     }
 }
 
@@ -289,12 +303,10 @@ fn is_optional(this: P<Node>) -> bool {
     this.parent().is_some_and(tsrs_ast::is_optional_chain)
 }
 
-/// Whether `this` is part of an assignment to `this.name`, or to a member whose name is computed.
-fn is_assigned(this: P<Node>, name: &str) -> bool {
-    let Some(target) = this.parent() else { return false };
-    let is_it = target.kind() == Kind::ElementAccessExpression || target.name().is_some_and(|it| it.text() == name);
-    is_it
-        && target.parent().is_some_and(|parent| {
-            tsrs_ast::is_assignment_expression(parent, false) && parent.as_binary_expression().left == target
-        })
+/// `this.name` or `this[name]`, if something is assigned to it.
+fn assigned_member(this: P<Node>) -> Option<P<Node>> {
+    let target = this.parent()?;
+    let assignment = target.parent()?;
+    (tsrs_ast::is_assignment_expression(assignment, false) && assignment.as_binary_expression().left == target)
+        .then_some(target)
 }
