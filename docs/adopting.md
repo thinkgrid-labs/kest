@@ -31,7 +31,8 @@ This writes `strict-baseline.json`. From then on only new violations fail.
 - When you fix a violation, its entry becomes an error. `kest baseline --shrink` removes it. Nothing adds to
   an existing baseline.
 - A new version of Kest can report more. If so, fix what is new, or delete the baseline and write a new one. Policy 0.6
-  added PRM003 and PRM004. Policy 0.7 finds more with PRM001, PRM002, PRM003 and COV001.
+  added PRM003 and PRM004. Policy 0.7 finds more with PRM001, PRM002, PRM003 and COV001. Policy 0.8 finds less with
+  PRM001. If an entry was only for that, run `kest baseline --shrink`.
 - It ends on the given date, at most a year away.
 
 When the baseline is empty, delete it and drop `--migration`.

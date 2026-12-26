@@ -66,15 +66,17 @@ sides of `??` and `||`.
 
 ### Handlers that handle nothing
 
-A `.catch(...)` is no help if the handler fails as well. PRM001 reports the two cases that the code proves:
+A `.catch(...)` is no help if the handler fails as well. PRM001 reports it where the code proves that it always does:
 
 ```ts
 load().catch((error) => { throw new Error("Failed", { cause: error }); }); // Always fails, so nothing is handled.
-load().catch(this.log.add); // `add` uses `this`, which is `undefined` here. Write `(error) => { this.log.add(error); }`
 ```
 
-The second one is reported only for a method written out in a class of the project, and only if nothing in the class could
-bind it: no decorator, no base class, no assignment to it, and `this` is not handed to anything in the constructor.
+It makes no difference that the handler logs the error first, or throws the same one again on purpose: the rejection is
+still not handled. To end the process, say so with `process.exit(1)`, or `await` the promise.
+
+A handler is not reported if something before the `throw` may keep it from getting there: a `return`, a loop without a
+clear end, or a call or an `await` that never comes back, such as `process.exit()`.
 
 A promise passed to a function that never touches it is reported too, as PRM001, or as PRM003 if it is in a variable:
 
@@ -205,9 +207,10 @@ A failure that is caught and dropped is not reported, as in `load().catch(() => 
 
 - that can fail but need not, as in `load().catch(() => save())` or `load().catch(async () => { await save(); })`
 - that throws only under a condition
-- that is a method of an interface, an installed package or an object literal, as in `load().catch(this.logger.error)` with
-  a `Logger` from a library. Many of these work without their object, and the types do not say which
-- that is a method of a class with a decorator, such as `@Injectable()` in NestJS. A decorator can bind methods
+- that is a method passed without its object, as in `load().catch(this.log.add)`. If `add` uses `this`, which is `undefined`
+  here, the handler fails. **Look for this in review**, and write `(error) => { this.log.add(error); }`. Kest cannot tell
+  these from the ones that work: the method may check `this` first, a constructor, a decorator or other code may have bound
+  it, and a subclass or a test may have put another function there
 - of a promise that is awaited or returned, since its failure still reaches the caller
 
 PRM003 is about variables of one function. It says nothing about a promise
@@ -245,6 +248,8 @@ These are reported although they are fine:
 - `any` passed to a rest parameter whose type is a union of tuples of `unknown`
 - A skipped element of type `any` in `const [, second] = row`
 - `import.defer(...)`
+- A handler that throws only after waiting for a promise that never settles, as in `await new Promise(() => {})`. Kest
+  sees this only if the type is `Promise<never>`
 
 These are reported by design, and come up in many projects:
 

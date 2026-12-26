@@ -56,55 +56,54 @@ fn a_handler_that_always_fails_is_reported() {
             "const fail = (): never => { throw new Error(\"no\"); };\nload().catch(fail);",
             "load().catch(() => { if (flag) { use(1); } throw new Error(\"no\"); });",
             "load().catch(() => { function text(): string { return \"no\"; } throw new Error(text()); });",
+            "load().catch(() => { for (const one of [1, 2]) { use(one); } throw new Error(\"no\"); });",
+            "load().catch(async (error: unknown) => { await load(); return Promise.reject(error); });",
+            "load().then(() => { throw new Error(\"no\"); }, use);",
         ],
         &["PRM001"],
     );
 }
 
+/// Whether a method works without its object depends on what it does first, and on which method is there when the program
+/// runs: one of a subclass, one that was bound, or one of an object with the same shape. Policy 0.7 judged by the text of
+/// the class and reported most of the cases that work.
 #[test]
-fn a_method_without_its_object_is_reported() {
+fn a_method_without_its_object_is_left_alone() {
     let class = |rest: &str| format!("class Log {{ n = 0; {rest} }}\nconst log = new Log();\nload().catch(log.add);");
-    let bad = [
-        class("add(error: unknown): void { this.n += 1; use(error); }"),
-        class("add(error: unknown): void { const next = (): void => { this.n += 1; }; next(); use(error); }"),
-        class("m = 1; constructor() { this.m = 2; } add(): void { this.n = this.m; }"),
-        "class Log { n = 0; add(): void { this.n += 1; } }
-export class Service { private readonly log = new Log(); run(): void { load().catch(this.log.add); } }"
-            .to_owned(),
-        "export class Service { n = 0; fail(): void { this.n += 1; } run(): void { load().then(use, this.fail); } }"
-            .to_owned(),
-    ];
-    check_all("discarded-unbound", &bad.iter().map(String::as_str).collect::<Vec<_>>(), &["PRM001"]);
-    let good = [
-        class("add(error: unknown): void { use(error); }"),
-        class("add = (error: unknown): void => { this.n += 1; use(error); };"),
-        class("constructor() { this.add = this.add.bind(this); } add(): void { this.n += 1; }"),
-        class(
-            "constructor() { for (const key of [\"add\"] as const) { this[key] = this[key].bind(this); } } add(): void { this.n += 1; }",
+    let used = |rest: &str| format!("class Log {{ n = 0; add(): void {{ this.n += 1; }} }}\n{rest}");
+    let cases = [
+        // These work: the method does not get to `this`.
+        class("add(): void { if (!this) return; this.n += 1; }"),
+        class("add(): void { if (this) { this.n += 1; } }"),
+        class("add(): void { use(this ? this.n : 0); }"),
+        class("add(): void { try { this.n += 1; } catch { use(0); } }"),
+        class("add(): void { try { this.n += 1; } finally { return; } }"),
+        class("add(): void { const next = (): void => { this.n += 1; }; use(next); }"),
+        class("add(): void { use(this?.n); }"),
+        class("*add(): Generator<number> { yield this.n; }"),
+        // These work: another function is there, or it is bound.
+        used("const log = new Log();\nload().catch(log.add.bind(log));"),
+        used("const log = new Log();\nload().catch(() => { log.add(); });"),
+        used("const log = new Log();\nlog.add = log.add.bind(log);\nload().catch(log.add);"),
+        used("const log: Log = { n: 0, add(): void { use(0); } };\nload().catch(log.add);"),
+        used(
+            "class Quiet extends Log { override add(): void { use(0); } }
+export function run(log: Log = new Quiet()): void { load().catch(log.add); }",
         ),
-        class("constructor() { bindAll(this); } add(): void { this.n += 1; }")
-            + "\nfunction bindAll(object: Log): void { object.add = object.add.bind(object); }",
-        class("add(): void { function inner(this: { x: number }): number { return this.x; } use(inner); }"),
-        // Another class may bind it.
-        "class Base { constructor() { use(this); } }
-class Log extends Base { n = 0; add(): void { this.n += 1; } }
+        class("constructor() { this.add = this.add.bind(this); } add(): void { this.n += 1; }"),
+        class("add = (error: unknown): void => { this.n += 1; use(error); };"),
+        "function bound(target: typeof Log): void { use(target); }\n@bound\nclass Log { n = 0; add(): void { this.n += 1; } }
 load().catch(new Log().add);"
             .to_owned(),
-        // Not known what stands behind an interface.
         "interface Log { error(value: unknown): void }
 export class Service { constructor(private readonly log: Log) {} run(): void { load().catch(this.log.error); } }"
             .to_owned(),
-        "load().catch(console.error);".to_owned(),
-        "class Log { n = 0; add(): void { this.n += 1; } }
-const log = new Log();
-load().catch(log.add.bind(log));
-load().catch(() => { log.add(); });"
+        // These fail, and nothing reports them: a limit in `docs/rules.md`.
+        class("add(): void { this.n += 1; }"),
+        "export class Service { n = 0; fail(): void { this.n += 1; } run(): void { load().then(use, this.fail); } }"
             .to_owned(),
     ];
-    let good: Vec<String> = good.iter().map(|code| code.replace("load()", "load(1)")).collect();
-    let head = "interface Console { error(value: unknown): void }\ndeclare const console: Console;\n";
-    let good: Vec<String> = good.iter().map(|code| format!("{head}{code}")).collect();
-    check_all("discarded-bound", &good.iter().map(String::as_str).collect::<Vec<_>>(), &[]);
+    check_all("discarded-method", &cases.iter().map(String::as_str).collect::<Vec<_>>(), &[]);
 }
 
 #[test]
@@ -136,6 +135,14 @@ fn what_may_be_handled_is_left_alone() {
             "load().catch(() => { process.exit(1); });",
             "load().catch(() => { if (flag) { process.exit(1); } throw new Error(\"once\"); });",
             "load().catch(() => { while (flag) { use(1); } throw new Error(\"later\"); });",
+            // What does not end never gets to the `throw`.
+            "declare const queue: AsyncIterable<string>;\nload().catch(async () => { for await (const one of queue) { use(one); } throw new Error(\"closed\"); });",
+            "declare function ids(): Iterable<number>;\nload().catch(() => { for (const id of ids()) { use(id); } throw new Error(\"no\"); });",
+            "declare function end(): Promise<never>;\nload().catch(async () => { await end(); throw new Error(\"no\"); });",
+            "load().catch(() => { throw process.exit(1); });",
+            "load().catch(() => Promise.reject(process.exit(1)));",
+            // Never called: the promise can only fail.
+            "Promise.reject(new Error(\"a\")).then(() => { throw new Error(\"no\"); }, use);",
             "load().catch(() => { throw new Error(\"no\"); }).catch(use);",
             "load().catch(() => { try { throw new Error(\"no\"); } catch (error) { use(error); } });",
             "load().catch(() => () => { throw new Error(\"no\"); });",
@@ -170,7 +177,6 @@ fn what_is_not_proof_is_left_alone() {
             "load().catch(() => load());",
             "load().catch(async () => { await load(); });",
             "async function save(): Promise<void> { await load(); }\nload().catch(save);",
-            "class Log { n = 0; add(): void { this.n += 1; } }\nconst add = new Log().add;\nload().catch(add);",
         ],
         &[],
     );
@@ -178,8 +184,8 @@ fn what_is_not_proof_is_left_alone() {
 
 #[test]
 fn the_message_tells_what_is_wrong_and_an_exception_accepts_it() {
-    let code = "class Log { n = 0; add(): void { this.n += 1; } }\nconst log = new Log();\n\
-                function ignore(_promise: Promise<unknown>): void {}\nload(1).catch(log.add);\n\
+    let code = "function ignore(_promise: Promise<unknown>): void {}\n\
+                load(1).catch((error: unknown) => Promise.reject(error));\n\
                 load(2).catch(() => { throw new Error(\"no\"); });\nignore(load(3));\n";
     let directory = scratch("discarded-messages", &[("src/index.ts", &format!("{HEAD}{code}"))]);
     let (exit, found) = report(&directory, &["build"]);
@@ -188,7 +194,7 @@ fn the_message_tells_what_is_wrong_and_an_exception_accepts_it() {
     let messages: Vec<&str> =
         found["diagnostics"].as_array().unwrap().iter().map(|one| one["message"].as_str().unwrap()).collect();
     for (message, part) in messages.iter().zip([
-        "`add` uses `this` and is called without its object here, so this handler fails itself",
+        "this handler always fails, so nothing handles the rejection",
         "this handler always fails, so nothing handles the rejection",
         "the promise from `load` is passed to `ignore`, which does nothing with it",
     ]) {
@@ -210,12 +216,12 @@ fn the_message_tells_what_is_wrong_and_an_exception_accepts_it() {
 /// Many uses of one large handler, and a long chain, stay cheap and complete.
 #[test]
 fn large_sources_are_looked_at_in_full() {
-    let mut large = "class Log { n = 0; add(): void { this.n += 1; }\n".to_owned();
+    let mut large = "function fail(): never {\n".to_owned();
     for n in 0..2000 {
-        writeln!(large, "  m{n}(): number {{ return this.n + {n}; }}").unwrap();
+        writeln!(large, "  use({n});").unwrap();
     }
-    large.push_str("}\nconst log = new Log();\n");
-    large.push_str(&"load().catch(log.add);\n".repeat(2000));
+    large.push_str("  throw new Error(\"no\");\n}\n");
+    large.push_str(&"load().catch(fail);\n".repeat(2000));
     let chain = format!("load().catch(() => {{ throw new Error(\"no\"); }}){};", ".finally(() => {})".repeat(300));
     let source = format!("{HEAD}{large}{chain}\n");
     let directory = scratch("discarded-large", &[("src/index.ts", &source)]);
