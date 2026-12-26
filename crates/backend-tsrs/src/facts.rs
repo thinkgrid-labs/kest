@@ -282,6 +282,7 @@ impl FileFacts<'_> {
                 calls.push(node);
             }
             callbacks.extend(gaps::returned_callback(node, checker).map(|one| (one, gaps::RETURNED_CALLBACK)));
+            callbacks.extend(gaps::chosen_callbacks(node, checker).into_iter().map(|one| (one, gaps::CHOSEN_CALLBACK)));
             for (place, kind, message) in gaps::examine(node, checker) {
                 // A whole function is too much to mark, so its head stands for it, as in the reused rules.
                 let range = if place.kind() == Kind::MethodDeclaration {

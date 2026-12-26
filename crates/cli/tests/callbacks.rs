@@ -121,6 +121,49 @@ fn an_async_callback_is_reported_wherever_nobody_waits() {
     );
 }
 
+/// The compiler calls the type of `flag ? async () => {} : () => {}` `() => void`, so each side is looked at.
+#[test]
+fn an_async_callback_is_reported_when_it_is_one_of_several() {
+    let head = "declare const flag: boolean;\ndeclare const given: (() => void) | undefined;\n";
+    let bad = [
+        "on(flag ? async () => { await load(); } : () => {});",
+        "on(flag ? () => {} : async () => { await load(); });",
+        "on((flag ? (async () => { await load(); }) : () => {}));",
+        "on(flag ? () => {} : given ? async () => { await load(); } : clean);",
+        "on(given ?? (async () => { await load(); }));",
+        "on(given || (async () => { await load(); }));",
+        "export const make = (): (() => void) => flag ? async () => { await load(); } : () => {};",
+        "export function make(): () => void { return flag ? async () => { await load(); } : () => {}; }",
+        "export const run: () => void = flag ? async () => { await load(); } : () => {};",
+        "open({ onOpen: flag ? async () => { await load(); } : clean });",
+        "open({ onOpen: clean, onClose: flag ? async () => { await load(); } : undefined });",
+        "on(flag ? load : clean);",
+        // One report, although both sides are wrong.
+        "on(flag ? async () => { await load(); } : load);",
+    ];
+    let good = [
+        "on(flag ? () => { load().catch(report); } : () => {});",
+        "either(flag ? async () => { await load(); } : () => {});",
+        "wait(flag ? async () => { await load(); } : async () => {});",
+        "export const run = flag ? async () => { await load(); } : () => {};",
+        "export const run: () => unknown = flag ? async () => { await load(); } : () => {};",
+        "export const run: () => void | Promise<void> = flag ? async () => { await load(); } : () => {};",
+        "on(() => { const run = flag ? async () => { await load(); } : null; run?.().catch(report); });",
+        "export const text: string = flag ? \"a\" : \"b\";",
+    ];
+    let with_head = |cases: &[&str]| cases.iter().map(|code| format!("{head}{code}")).collect::<Vec<_>>();
+    let (bad, good) = (with_head(&bad), with_head(&good));
+    check_all("callbacks-chosen", &bad.iter().map(String::as_str).collect::<Vec<_>>(), &["PRM002"]);
+    check_all("callbacks-chosen-fine", &good.iter().map(String::as_str).collect::<Vec<_>>(), &[]);
+}
+
+/// Each value of a deep choice is looked at once.
+#[test]
+fn a_deep_choice_is_no_problem() {
+    let choice = format!("{}async () => {{ await load(); }}", "flag ? () => {} : ".repeat(400));
+    check_all("callbacks-deep", &[&format!("declare const flag: boolean;\non({choice});")], &["PRM002"]);
+}
+
 #[test]
 fn callbacks_that_finish_at_once_or_are_waited_for_are_fine() {
     check_all(

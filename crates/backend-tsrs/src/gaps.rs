@@ -151,7 +151,73 @@ pub(crate) fn returned_callback(node: P<Node>, checker: &mut Checker) -> Option<
     (returns(checker, value, expected) == Some(Returns::Nothing)).then_some(value)
 }
 
-/// The message for such a callback, in the words of the rule.
+/// Callbacks that return a promise among the values that `node` chooses from, where a callback without a result is
+/// expected: `const run: () => void = isReady ? async () => { ... } : () => {}`. The compiler drops the narrower type from
+/// the type of the whole, which is all that the rule looks at.
+pub(crate) fn chosen_callbacks(node: P<Node>, checker: &mut Checker) -> Vec<P<Node>> {
+    let is_choice = node.kind() == Kind::ConditionalExpression
+        || (node.kind() == Kind::BinaryExpression && tsrs_ast::is_logical_or_coalescing_binary_expression(node));
+    if !is_choice || is_part_of_choice(node) {
+        return Vec::new();
+    }
+    let mut callbacks = Vec::new();
+    let mut open = vec![node];
+    while let Some(value) = open.pop() {
+        let value = tsrs_ast::skip_parentheses(value);
+        if value.kind() == Kind::ConditionalExpression {
+            let choice = value.as_conditional_expression();
+            open.extend([choice.when_false, choice.when_true]);
+        } else if value.kind() == Kind::BinaryExpression && tsrs_ast::is_logical_or_coalescing_binary_expression(value)
+        {
+            let choice = value.as_binary_expression();
+            open.push(choice.right());
+            // The left side of `&&` is only a result when it is no function.
+            if choice.operator_token.kind() != Kind::AmpersandAmpersandToken {
+                open.push(choice.left);
+            }
+        } else {
+            let value_type = checker.get_type_at_location(value);
+            let value_type = checker.get_apparent_type(value_type);
+            if returns(checker, value, value_type) == Some(Returns::Promise) {
+                callbacks.push(value);
+            }
+        }
+    }
+    if callbacks.is_empty() {
+        return callbacks;
+    }
+    let whole = checker.get_type_at_location(node);
+    let whole = checker.get_apparent_type(whole);
+    // The rule sees these.
+    if returns(checker, node, whole) == Some(Returns::Promise) {
+        return Vec::new();
+    }
+    let expected = checker.get_contextual_type(node, ContextFlags::None);
+    if expected.is_none_or(|expected| returns(checker, node, expected) != Some(Returns::Nothing)) {
+        return Vec::new();
+    }
+    callbacks
+}
+
+/// Whether `node` is one of the values of a larger choice, or its type is asserted.
+fn is_part_of_choice(node: P<Node>) -> bool {
+    let mut child = node;
+    while let Some(parent) = child.parent() {
+        match parent.kind() {
+            Kind::ParenthesizedExpression => child = parent,
+            Kind::ConditionalExpression => return parent.as_conditional_expression().condition != child,
+            Kind::BinaryExpression => return tsrs_ast::is_logical_or_coalescing_binary_expression(parent),
+            Kind::AsExpression | Kind::SatisfiesExpression | Kind::TypeAssertionExpression => return true,
+            _ => return false,
+        }
+    }
+    false
+}
+
+/// The message for one of these.
+pub(crate) const CHOSEN_CALLBACK: &str = "Promise-returning function chosen where a void return was expected";
+
+/// The message for a returned callback, in the words of the rule.
 pub(crate) const RETURNED_CALLBACK: &str = "Promise-returning function provided to return value where a void return was \
                                             expected";
 
