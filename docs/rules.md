@@ -248,6 +248,8 @@ These are reported although they are fine:
 - `any` passed to a rest parameter whose type is a union of tuples of `unknown`
 - A skipped element of type `any` in `const [, second] = row`
 - `import.defer(...)`
+- A handler that throws only after waiting for a promise that never settles, as in `await new Promise(() => {})`. Kest
+  sees this only if the type is `Promise<never>`
 
 These are reported by design, and come up in many projects:
 
