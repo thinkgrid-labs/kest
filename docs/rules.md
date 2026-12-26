@@ -207,6 +207,7 @@ A failure that is caught and dropped is not reported, as in `load().catch(() => 
 - that throws only under a condition
 - that is a method of an interface, an installed package or an object literal, as in `load().catch(this.logger.error)` with
   a `Logger` from a library. Many of these work without their object, and the types do not say which
+- that is a method of a class with a decorator, such as `@Injectable()` in NestJS. A decorator can bind methods
 - of a promise that is awaited or returned, since its failure still reaches the caller
 
 PRM003 is about variables of one function. It says nothing about a promise
