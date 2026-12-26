@@ -175,7 +175,7 @@ pub(crate) fn chosen_callbacks(node: P<Node>, checker: &mut Checker) -> Vec<P<No
             if choice.operator_token.kind() != Kind::AmpersandAmpersandToken {
                 open.push(choice.left);
             }
-        } else {
+        } else if can_be_function(value) {
             let value_type = checker.get_type_at_location(value);
             let value_type = checker.get_apparent_type(value_type);
             if returns(checker, value, value_type) == Some(Returns::Promise) {
@@ -199,7 +199,29 @@ pub(crate) fn chosen_callbacks(node: P<Node>, checker: &mut Checker) -> Vec<P<No
     callbacks
 }
 
-/// Whether `node` is one of the values of a larger choice, or its type is asserted.
+/// Whether the value of `node` can be a function, by syntax alone. Most choices are between other things.
+fn can_be_function(node: P<Node>) -> bool {
+    match node.kind() {
+        Kind::ArrowFunction
+        | Kind::FunctionExpression
+        | Kind::Identifier
+        | Kind::PropertyAccessExpression
+        | Kind::ElementAccessExpression
+        | Kind::CallExpression
+        | Kind::NonNullExpression
+        | Kind::AsExpression
+        | Kind::SatisfiesExpression
+        | Kind::TypeAssertionExpression
+        | Kind::AwaitExpression => true,
+        Kind::BinaryExpression => {
+            node.as_binary_expression().operator_token.kind() == Kind::CommaToken
+                || tsrs_ast::is_assignment_expression(node, false)
+        }
+        _ => false,
+    }
+}
+
+/// Whether `node` is one of the values of a larger choice, only decides something, or its type is asserted.
 fn is_part_of_choice(node: P<Node>) -> bool {
     let mut child = node;
     while let Some(parent) = child.parent() {
@@ -207,7 +229,13 @@ fn is_part_of_choice(node: P<Node>) -> bool {
             Kind::ParenthesizedExpression => child = parent,
             Kind::ConditionalExpression => return parent.as_conditional_expression().condition != child,
             Kind::BinaryExpression => return tsrs_ast::is_logical_or_coalescing_binary_expression(parent),
-            Kind::AsExpression | Kind::SatisfiesExpression | Kind::TypeAssertionExpression => return true,
+            Kind::AsExpression
+            | Kind::SatisfiesExpression
+            | Kind::TypeAssertionExpression
+            | Kind::PrefixUnaryExpression
+            | Kind::IfStatement
+            | Kind::WhileStatement
+            | Kind::DoStatement => return true,
             _ => return false,
         }
     }

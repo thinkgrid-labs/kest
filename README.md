@@ -91,7 +91,7 @@ error[PRM003]: the promise from `loadOrders` in `orders` can be rejected before 
 failed: 1 error(s), 0 warning(s); nothing was written
 ```
 
-On 17 public projects, this rule and its companion PRM004 reported 63 places. Each was reviewed: 13 are defects in production code, one has little effect, and 49 are in tests, where a failure would be blamed on the wrong test. No false alarm is known. [How it decides, and what it misses](docs/rules.md#promises-in-variables).
+On 17 public projects, this rule and its companion PRM004 reported 64 places. Each was reviewed: 14 are defects in production code, one has little effect, and 49 are in tests, where a failure would be blamed on the wrong test. No false alarm is known. [How it decides, and what it misses](docs/rules.md#promises-in-variables).
 
 ### No way around the types
 
