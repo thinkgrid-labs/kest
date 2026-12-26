@@ -321,7 +321,6 @@ fn a_promise_handled_through_another_place_is_not_reported() {
             ("", "const p = load(); if (flag) { const q = p; handle(q); } else { handle(p); }"),
             // Lists that are handled in time, or that someone else holds.
             ("", "const p: Promise<string>[] = []; p.push(load(1)); p.push(load(2)); await Promise.allSettled(p);"),
-            ("", "const p: Promise<string>[] = []; use(p); p.push(load()); await other(); await Promise.all(p);"),
             (
                 "",
                 "const p: Promise<string>[] = []; const watch = (): void => { handle(Promise.all(p)); }; p.push(load()); watch(); await other();",
@@ -346,10 +345,6 @@ fn a_promise_handled_through_another_place_is_not_reported() {
             (
                 "",
                 "function last(_a: unknown, b?: unknown): void { handle(Promise.resolve(b)); }\n//---\nconst p = load(); const none: [] = []; last(...none, 1, p); await other();",
-            ),
-            (
-                "",
-                "function first({ length }: string, _p: unknown): void { use(length); use(arguments[1]); }\n//---\nconst p = load(); first(\"\", p); await other();",
             ),
         ],
     );
@@ -473,6 +468,12 @@ fn what_cannot_be_followed_is_left_alone() {
                 "",
                 "function log(promise: unknown): void { console.log(promise); }\n//---\nconst p = load(); log(p); await other();",
             ),
+            // The body of `use` is not known.
+            (
+                "",
+                "function first({ length }: string, _p: unknown): void { use(length); use(arguments[1]); }\n//---\nconst p = load(); first(\"\", p); await other();",
+            ),
+            ("", "const p: Promise<string>[] = []; use(p); p.push(load()); await other(); await Promise.all(p);"),
             // Other lists.
             ("", "const p = Array.from({ length: 2 }, () => load()); await other(); await Promise.all(p);"),
             // One after the other.

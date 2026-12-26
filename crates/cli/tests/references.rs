@@ -143,8 +143,8 @@ fn javascript_behind_a_declaration_is_named_in_its_own_project() {
     }
 }
 
-/// A package can describe its own output by hand. What the build writes there was checked as its source, also for a
-/// project that references it. What the build does not write was not.
+/// A package can describe its own output by hand. What the build writes there was checked as its source. What the build
+/// does not write was not.
 #[test]
 fn output_of_a_checked_source_is_not_named() {
     let config = |reference: &str| {
@@ -181,16 +181,15 @@ fn output_of_a_checked_source_is_not_named() {
         let (_, found) = report(&directory, &["check"]);
         assert_eq!((errors(&found), &found["uncovered"]), (vec![], &expected), "{name}: {found:#}");
     }
+    // Another package may be built by any tool, so what it publishes with declarations is taken as it is.
     #[cfg(unix)]
     {
         write(&directory, "base/src/use.ts", "export const b = 1;\n");
         link(&directory.join("app/node_modules/base"), "../../base");
-        for (name, expected) in
-            [("base/store", serde_json::json!([])), ("base/other", serde_json::json!(["base/dist/other.js"]))]
-        {
+        for name in ["base/store", "base/other"] {
             write(&directory, "app/src/index.ts", &uses(name));
             let (_, found) = report(&directory, &["check"]);
-            assert_eq!((errors(&found), &found["uncovered"]), (vec![], &expected), "{name}: {found:#}");
+            assert_eq!((errors(&found), &found["uncovered"]), (vec![], &serde_json::json!([])), "{name}: {found:#}");
         }
     }
 }
