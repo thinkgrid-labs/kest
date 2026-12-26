@@ -15,7 +15,7 @@ use tsrs_lint::protocol::Diagnostic;
 use tsrs_lint::rule::{RuleContext, trim_node_range, visit_lint_nodes};
 use tsrs_lint::utils::get_function_head_loc;
 
-use crate::behavior::{self, Span};
+use crate::behavior::{self, Span, Walked};
 use crate::gaps;
 use crate::promises::Packages;
 
@@ -272,12 +272,16 @@ impl FileFacts<'_> {
         }
         findings.extend(escapes);
         let mut stored = Vec::new();
-        let mut callbacks = Vec::new();
+        let (mut callbacks, mut chains, mut calls) = (Vec::new(), Vec::new(), Vec::new());
         visit(self.file.as_node(), &mut |node| {
             if behavior::is_candidate(node) {
                 stored.push(node);
             }
-            callbacks.extend(gaps::returned_callback(node, checker));
+            chains.extend(behavior::discarded_chain(node));
+            if behavior::passes_result(node) {
+                calls.push(node);
+            }
+            callbacks.extend(gaps::returned_callback(node, checker).map(|one| (one, gaps::RETURNED_CALLBACK)));
             for (place, kind, message) in gaps::examine(node, checker) {
                 // A whole function is too much to mark, so its head stands for it, as in the reused rules.
                 let range = if place.kind() == Kind::MethodDeclaration {
@@ -297,44 +301,40 @@ impl FileFacts<'_> {
             diagnostics: &mut Vec::new(),
         };
         self.callbacks(&callbacks, &mut packages, &mut context, &mut findings);
-        let unfinished = self.stored_promises(&stored, &mut packages, &mut context, &mut findings);
+        let walked = behavior::examine(&stored, &mut packages, &mut context);
+        let mut unfinished = self.losses(FindingKind::UnguardedPromise, walked, &mut findings);
+        let walked = behavior::examine_discarded(&chains, &calls, &mut packages, &mut context);
+        unfinished.extend(self.losses(FindingKind::UnhandledPromise, walked, &mut findings));
         for finding in &mut findings {
             finding.unresolved = is_about_unresolved(&finding.message);
         }
         Ok(Examined { findings, unfinished })
     }
 
-    /// Findings for returned callbacks.
+    /// Findings for callbacks that the reused rule passes over.
     fn callbacks(
         &self,
-        callbacks: &[P<Node>],
+        callbacks: &[(P<Node>, &str)],
         packages: &mut Packages,
         context: &mut RuleContext<'_>,
         findings: &mut Vec<Finding>,
     ) {
-        for &callback in callbacks {
+        for &(callback, message) in callbacks {
             let range = gaps::callback_range(self.file, callback);
             let location = self.at(Some(range.pos), Some(range.end));
-            let finding = self.finding(FindingKind::MisusedPromise, gaps::RETURNED_CALLBACK, location);
+            let finding = self.finding(FindingKind::MisusedPromise, message, location);
             let promises_from = packages.origin_of_callback(callback, context);
             findings.push(Finding { promises_from, ..finding });
         }
     }
 
-    /// Findings for promises in variables. Returns the functions whose analysis ran out of its budget.
-    fn stored_promises(
-        &self,
-        stored: &[P<Node>],
-        packages: &mut Packages,
-        context: &mut RuleContext<'_>,
-        findings: &mut Vec<Finding>,
-    ) -> Vec<String> {
-        let walked = behavior::examine(stored, packages, context);
+    /// Findings for lost promises. Returns the functions whose analysis ran out of its budget.
+    fn losses(&self, kind: FindingKind, walked: Walked, findings: &mut Vec<Finding>) -> Vec<String> {
         findings.extend(walked.losses.into_iter().map(|loss| {
             let range = trim_node_range(self.file, loss.place);
             let location = self.at(Some(range.pos), Some(range.end));
             let related = loss.related.into_iter().filter_map(|(role, place)| self.related(role, place)).collect();
-            let finding = self.finding(FindingKind::UnguardedPromise, loss.message, location).with_related(related);
+            let finding = self.finding(kind, loss.message, location).with_related(related);
             Finding { promises_from: loss.promises_from, ..finding }
         }));
         walked.unfinished.into_iter().map(|function| self.too_large(function)).collect()
