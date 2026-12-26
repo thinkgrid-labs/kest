@@ -48,6 +48,9 @@ jobs:
           "$RUNNER_TEMP/kest" check --trusted .trusted --require-coverage --expect-policy <fingerprint>
 ```
 
+There is no release to download yet; see the [roadmap](roadmap.md). Until then, build one commit of Kest in a workflow of
+your own, store the program where contributors cannot change it, and check its SHA-256 here in the same way.
+
 `npx kest check` is shorter, and enough where nobody tries to get around the check. The lockfile then decides which program
 runs, and a pull request can change the lockfile.
 
@@ -56,8 +59,8 @@ While a baseline is in use, add `--migration`. The check then accepts the approv
 - `--trusted` fails on every exception, approved function, type test or baseline entry that is not in the approved copy, or
   that allows more than the entry there. For a project in a subdirectory, name the same subdirectory:
   `-p packages/app --trusted .trusted/packages/app`.
-- `--require-coverage` fails when a source file belongs to no checked project. This catches `exclude`, and files renamed to
-  JavaScript beside checked sources. [What it does not see](rules.md#source-that-nothing-checks).
+- `--require-coverage` fails when a source file belongs to no checked project. This catches `exclude`, files renamed to
+  JavaScript beside checked sources, and JavaScript that is imported through a hand-written declaration. [What it does not see](rules.md#source-that-nothing-checks).
 - `--expect-policy` fails on another policy version. `kest --version` prints the value.
 
 The `strict-policy` branch holds only the approved `strict-exceptions.json` and `strict-baseline.json`, at the same paths

@@ -103,6 +103,38 @@ fn a_promise_without_a_handler_in_time_is_reported() {
             ),
             ("PRM003 waitsHere", "const p = load(); await Promise.resolve(other()); await p;"),
             ("PRM003 waitsHere", "const p = new Promise((yes) => { yes(load()); }); await other(); await p;"),
+            // Under a second name.
+            ("PRM003 waitsHere", "const p = load(); const q = p; await other(); await q;"),
+            ("PRM003 waitsHere", "const p = load(); let q: Promise<string>; q = p; await other(); await q;"),
+            ("PRM003 waitsHere", "const p = load(); const q = p; const r = q; await other(); await r;"),
+            ("PRM003 droppedHere", "const p = load(); const q = p; if (flag) { await q; }"),
+            (
+                "PRM003 waitsHere",
+                "const p = items.map((x) => load(x)); const q = p; await other(); await Promise.all(q);",
+            ),
+            // In a list that nobody else holds.
+            ("PRM003 waitsHere", "const p = [load(1), load(2)]; await other(); await Promise.all(p);"),
+            (
+                "PRM003 waitsHere",
+                "const p: Promise<string>[] = []; for (const x of items) { p.push(load(x)); } await other(); await Promise.all(p);",
+            ),
+            (
+                "PRM003 waitsHere",
+                "const p: Promise<string>[] = []; p.push(load(1)); await other(); p.push(other()); await Promise.all(p);",
+            ),
+            (
+                "PRM003 droppedHere",
+                "const p: Promise<string>[] = []; p.push(load()); if (flag) { await Promise.all(p); }",
+            ),
+            // Passed to a function that does nothing with it.
+            (
+                "PRM003 droppedHere",
+                "function ignore(_promise: Promise<unknown>): void { use(1); }\n//---\nconst p = load(); ignore(p);",
+            ),
+            (
+                "PRM003 waitsHere",
+                "const ignore = (one: unknown, two: unknown): void => { use(one); void two; };\n//---\nconst p = load(); ignore(1, p); await other(); await p;",
+            ),
             // A handler for another one.
             ("PRM003 waitsHere", "const p = load(); const q = other(); q.catch(use); await q; await p;"),
             // Replaced.
@@ -275,6 +307,49 @@ fn a_promise_with_a_handler_in_time_is_not_reported() {
     );
 }
 
+#[test]
+fn a_promise_handled_through_another_place_is_not_reported() {
+    check_all(
+        "stored_elsewhere",
+        &[
+            // Handled under another name.
+            ("", "const p = load(); const q = p; q.catch(use); await other(); await p.catch(use);"),
+            ("", "const p = load(); const q = p; await Promise.all([p, other()]); await q.catch(use);"),
+            ("", "const p = load(); const q = p; handle(q); await other();"),
+            ("", "const p = load(); let q = p; q = other(); handle(q); await p.catch(use);"),
+            ("", "const p = load(); { const q = p; use(typeof q); } await p.catch(use);"),
+            ("", "const p = load(); if (flag) { const q = p; handle(q); } else { handle(p); }"),
+            // Lists that are handled in time, or that someone else holds.
+            ("", "const p: Promise<string>[] = []; p.push(load(1)); p.push(load(2)); await Promise.allSettled(p);"),
+            (
+                "",
+                "const p: Promise<string>[] = []; const watch = (): void => { handle(Promise.all(p)); }; p.push(load()); watch(); await other();",
+            ),
+            (
+                "",
+                "const p: Promise<string>[] = []; for (const x of items) { p.push(load(x).catch(() => \"\")); } await other(); await Promise.all(p);",
+            ),
+            (
+                "",
+                "const p: Promise<string>[] = []; p.push(Promise.resolve(\"\")); await other(); await Promise.all(p);",
+            ),
+            // The function does something with it, or it is not known which argument it gets.
+            (
+                "",
+                "function keep(promise: Promise<unknown>): void { promise.catch(use); }\n//---\nconst p = load(); keep(p); await other();",
+            ),
+            (
+                "",
+                "function all(...promises: Promise<unknown>[]): void { handle(Promise.all(promises)); }\n//---\nconst p = load(); all(p); await other();",
+            ),
+            (
+                "",
+                "function last(_a: unknown, b?: unknown): void { handle(Promise.resolve(b)); }\n//---\nconst p = load(); const none: [] = []; last(...none, 1, p); await other();",
+            ),
+        ],
+    );
+}
+
 /// The rule for discarded promises has these already.
 #[test]
 fn a_promise_is_reported_by_one_rule() {
@@ -340,6 +415,7 @@ fn a_returned_async_callback_is_reported() {
         "const make = (): ((() => void) | null) => { return async () => { await load(); }; };",
         "function make(): (() => void) { return async () => { await load(); }; }",
         "const make = { run(): (() => void) { return async function () { await load(); }; } };",
+        "const make: (flag: boolean) => () => void = (flag) => flag ? async () => { await load(); } : () => {};",
         // Seen before.
         "const make = (): () => void => { return async () => { await load(); }; };",
         "const make: () => () => void = () => { return async () => { await load(); }; };",
@@ -354,8 +430,6 @@ fn a_returned_async_callback_is_reported() {
         "type Both = { (): void; (x: number): Promise<void> }; const make: () => Both = () => async () => { await load(); };",
         "function pick<T>(make: () => T): T { return make(); } const made = pick(() => async () => { await load(); });",
         "const make = (): (Promise<string>) => { return load(); };",
-        // To the compiler this is `() => void`. The rule does not look at each side of a `return` either.
-        "const make: (flag: boolean) => () => void = (flag) => flag ? async () => { await load(); } : () => {};",
         "const make = (): (() => void) => { return () => { handle(load()); }; };",
     ];
     // `export` stands before the last declaration only in the two cases with a helper.
@@ -380,17 +454,27 @@ fn what_cannot_be_followed_is_left_alone() {
     check_all(
         "stored_limits",
         &[
-            // Another name, a property, an inner function.
-            ("", "const p = load(); const q = p; await other(); await q;"),
+            // A property, an inner function.
             ("", "const box = { p: load() }; await other(); await box.p;"),
             ("", "const p = load(); const get = () => p; await other(); await get();"),
             ("", "const p = load(); const box = { p }; await other(); await box.p;"),
             ("", "const p = load(); setTimeout(() => { handle(p); }, 0);"),
             // Not a promise of the language.
             ("", "const p: PromiseLike<string> = load(); await other(); handle(Promise.resolve(p));"),
-            // Lists other than those of `map`.
-            ("", "const p = [load(1), load(2)]; await other(); await Promise.all(p);"),
-            ("", "let p = [load(1), load(2)]; await other(); await Promise.all(p); p = [];"),
+            // Started in a `try` that only guards against errors at once, and returned after it.
+            ("", "let p: Promise<string>; try { p = load(new URL(mode)); } catch { return 1; } return p;"),
+            // A function that only looks at the promise.
+            (
+                "",
+                "function log(promise: unknown): void { console.log(promise); }\n//---\nconst p = load(); log(p); await other();",
+            ),
+            // The body of `use` is not known.
+            (
+                "",
+                "function first({ length }: string, _p: unknown): void { use(length); use(arguments[1]); }\n//---\nconst p = load(); first(\"\", p); await other();",
+            ),
+            ("", "const p: Promise<string>[] = []; use(p); p.push(load()); await other(); await Promise.all(p);"),
+            // Other lists.
             ("", "const p = Array.from({ length: 2 }, () => load()); await other(); await Promise.all(p);"),
             // One after the other.
             ("", "const p = items.map((x) => load(x)); for (const one of p) { await one; }"),

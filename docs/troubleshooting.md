@@ -29,6 +29,12 @@ If a config extends another one that has a removed setting, `null` takes it out:
 
 ## Reports
 
+**COV001 for JavaScript that has a declaration.** The declaration describes the file, and nothing compares the two. Turn it
+into TypeScript, or set `allowJs` so that it is checked. Until then, accept it in `strict-exceptions.json`.
+
+**PRM001 although there is a `.catch`.** The handler fails itself: it always throws, or it is a method that uses `this` and
+is passed without its object. Write `(error) => { log.add(error); }`.
+
 **Hundreds of ANY003 and a few compiler errors.** Fix the compiler errors. A type that cannot be resolved behaves as `any`
 everywhere it is used.
 

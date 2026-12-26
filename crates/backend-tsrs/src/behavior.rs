@@ -11,6 +11,7 @@
 //! not a finding: the check then counts as not done, and there is no verdict.
 
 mod conditions;
+mod discarded;
 mod flow;
 mod outcome;
 
@@ -22,6 +23,7 @@ use tsrs_core::P;
 use tsrs_lint::rule::{RuleContext, trim_node_range};
 
 use crate::promises::{Packages, symbol_of};
+pub(crate) use discarded::{discarded_chain, examine_discarded, passes_result};
 use flow::{Started, Walk};
 use outcome::{Fate, Outcomes, bare};
 
@@ -72,6 +74,8 @@ struct Variable {
     /// The block that it is declared in.
     scope: Span,
     is_list: bool,
+    /// Whether it is a list that no other code gets hold of, so that what is added later has no handler there.
+    is_own_list: bool,
     /// The function that it is declared in.
     unit: P<Node>,
     /// Where it is used, in the order of the source.
@@ -120,8 +124,13 @@ pub(crate) fn is_candidate(node: P<Node>) -> bool {
     {
         return false;
     }
-    let makes_something = |value: P<Node>| {
-        matches!(bare(value).kind(), Kind::CallExpression | Kind::NewExpression | Kind::ConditionalExpression)
+    let makes_something = |value: P<Node>| match bare(value).kind() {
+        Kind::CallExpression | Kind::NewExpression | Kind::ConditionalExpression | Kind::Identifier => true,
+        Kind::ArrayLiteralExpression => {
+            let makes = |one: &P<Node>| matches!(bare(*one).kind(), Kind::CallExpression | Kind::NewExpression);
+            node.type_node().is_some() || bare(value).elements().iter().any(makes)
+        }
+        _ => false,
     };
     match node.initializer() {
         Some(value) if tsrs_ast::is_var_const(node) => makes_something(value),
@@ -130,13 +139,18 @@ pub(crate) fn is_candidate(node: P<Node>) -> bool {
     }
 }
 
-/// Walks through every function that declares one of `candidates`.
-pub(crate) fn examine(candidates: &[P<Node>], packages: &mut Packages, context: &mut RuleContext<'_>) -> Walked {
-    let mut outcomes = Outcomes::new(context);
+/// The variables among `candidates` that hold a promise or a list of them, and the position of each by its symbol.
+fn variables_of(candidates: &[P<Node>], outcomes: &mut Outcomes<'_, '_>) -> (Vec<Variable>, HashMap<P<Symbol>, usize>) {
     let mut variables = Vec::new();
     let mut by_symbol: HashMap<P<Symbol>, usize> = HashMap::new();
+    let texts: HashSet<&str> = candidates.iter().filter_map(|one| one.name()).map(|name| name.text()).collect();
     for &candidate in candidates {
         let Some(name) = candidate.name() else { continue };
+        // Another name matters only for a promise that is followed under its first one.
+        let first = candidate.initializer().map(bare).filter(|value| value.kind() == Kind::Identifier);
+        if first.is_some_and(|first| tsrs_ast::is_var_const(candidate) && !texts.contains(first.text())) {
+            continue;
+        }
         let value_type = outcomes.context.checker.get_type_at_location(name);
         let is_list = outcomes.is_promise_list(value_type);
         if !is_list && !outcomes.is_promise(value_type) {
@@ -153,8 +167,23 @@ pub(crate) fn examine(candidates: &[P<Node>], packages: &mut Packages, context: 
         let whole = Span { start: 0, end: u32::MAX };
         let scope = if is_block { span(scope) } else { whole };
         let name = name.text();
-        variables.push(Variable { name, scope, is_list, unit: candidate, uses: Vec::new(), escapes: false });
+        variables.push(Variable {
+            name,
+            scope,
+            is_list,
+            is_own_list: is_list,
+            unit: candidate,
+            uses: Vec::new(),
+            escapes: false,
+        });
     }
+    (variables, by_symbol)
+}
+
+/// Walks through every function that declares one of `candidates`.
+pub(crate) fn examine(candidates: &[P<Node>], packages: &mut Packages, context: &mut RuleContext<'_>) -> Walked {
+    let mut outcomes = Outcomes::new(context);
+    let (mut variables, by_symbol) = variables_of(candidates, &mut outcomes);
     if variables.is_empty() {
         return Walked::default();
     }
@@ -182,6 +211,7 @@ pub(crate) fn examine(candidates: &[P<Node>], packages: &mut Packages, context: 
             variable.escapes = true;
         }
         if !used.declares {
+            variable.is_own_list = variable.is_own_list && keeps_list(used.name);
             variable.uses.push(span(used.name).start);
         }
     }
@@ -229,6 +259,18 @@ pub(crate) fn examine(candidates: &[P<Node>], packages: &mut Packages, context: 
         }
     }
     walked
+}
+
+/// Whether nobody else holds the list `name` after this use: something is done with it at once, or with its elements.
+fn keeps_list(name: P<Node>) -> bool {
+    let Some(parent) = name.parent() else { return false };
+    match parent.kind() {
+        Kind::PropertyAccessExpression | Kind::ReturnStatement | Kind::SpreadElement => true,
+        Kind::ForOfStatement => parent.as_for_in_or_of_statement().expression == name,
+        Kind::CallExpression => outcome::member(bare(parent.as_call_expression().expression))
+            .is_some_and(|(object, _)| object.kind() == Kind::Identifier && object.text() == "Promise"),
+        _ => false,
+    }
 }
 
 /// What happens to the promise. If it gets lost in several ways, the first of them that would show is told.

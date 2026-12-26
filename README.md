@@ -15,14 +15,13 @@ Kest is a Rust-powered software toolchain for **strict TypeScript checking, poli
 Kest works with ordinary TypeScript and existing `tsconfig.json` projects. It is not a new language, a new type system, or an AI model. The ambition is a correctness-first software toolchain; TypeScript is the first supported language.
 
 ```bash
-npm install -D @kest-sh/cli
-npx kest check
-npx kest build
+kest check
+kest build
 ```
 
 One native program with the compiler inside. It needs no separate TypeScript, linter, or Rust.
 
-> **Early release.** Kest is young, and so is the compiler inside it. Read the [known gaps](docs/rules.md#known-gaps) before you rely on it.
+> **Not released yet.** There are no npm packages or archives so far. They come with version 0.1.0, after milestone M4 of the [roadmap](docs/roadmap.md). Until then, [build Kest from source](docs/installation.md#from-source). Kest is young, and so is the compiler inside it. Read the [known gaps](docs/rules.md#known-gaps) before you rely on it.
 
 [Quick start](#quick-start) · [Why Kest?](#why-kest) · [What it enforces](#what-kest-enforces) · [Frameworks](docs/frameworks.md) · [Adoption](docs/adopting.md) · [CI integration](docs/ci.md) · [Architecture](docs/architecture.md)
 
@@ -54,7 +53,8 @@ Kest's engineering principles are **Knowledge, Enforcement, Strictness, and Trus
 | Strict TypeScript checking | Locks essential compiler settings and reports attempts to weaken them. |
 | Type discipline | Reports explicit, implicit, and leaked `any`, unverified assertions, and non-null shortcuts. |
 | Diagnostic integrity | Reports prohibited suppression directives and the errors they would hide. Approved type tests use a separate controlled mechanism. |
-| Async correctness | Flags unhandled or misused promises: discarded ones, ones in a variable that can fail before they have a handler, and ones that leave a `try` before they finish. |
+| Async correctness | Flags unhandled or misused promises: discarded ones, ones whose handler always fails, ones in a variable that can fail before they have a handler, and ones that leave a `try` before they finish. |
+| Source coverage | Names source that nothing checks, such as JavaScript behind a hand-written declaration. An error with `--require-coverage`. |
 | Control flow | Detects unreachable code, accidental switch fallthrough, and missing returns. |
 | Verified compilation | Checks each referenced project before writing new build output; incomplete verification never counts as success. |
 | Deterministic reports | Provides stable diagnostic codes, locations, explanations, remediation, and a versioned JSON report for tooling and CI. |
@@ -78,7 +78,7 @@ export async function dashboard() {
 If `loadOrders` fails while `loadUser` is still running, nothing handles the failure yet, and Node.js ends the process. Kest follows the promise through the function:
 
 ```text
-$ npx kest check
+$ kest check
 error[PRM003]: the promise from `loadOrders` in `orders` can be rejected before it has a handler, because the function waits for something else first
  --> src/index.ts:7:9
   |
@@ -91,7 +91,7 @@ error[PRM003]: the promise from `loadOrders` in `orders` can be rejected before 
 failed: 1 error(s), 0 warning(s); nothing was written
 ```
 
-On 17 public projects, this rule and its companion PRM004 reported 63 places. Each was reviewed: 13 are defects in production code, one has little effect, and 49 are in tests, where a failure would be blamed on the wrong test. No false alarm is known. [How it decides, and what it misses](docs/rules.md#promises-in-variables).
+On 17 public projects, this rule and its companion PRM004 reported 64 places. Each was reviewed: 14 are defects in production code, one has little effect, and 49 are in tests, where a failure would be blamed on the wrong test. No false alarm is known. [How it decides, and what it misses](docs/rules.md#promises-in-variables).
 
 ### No way around the types
 
@@ -126,18 +126,21 @@ Kest can explain a rule independently with `kest explain ANY001`. With `--format
 
 ### Install
 
+Build it from source, with [rustup](https://rustup.rs/), CMake, and a C compiler:
+
 ```bash
-npm install -D @kest-sh/cli     # or: pnpm add -D, yarn add -D, bun add -d
+git clone https://github.com/thinkgrid-labs/kest.git && cd kest
+cargo install --locked --path crates/cli
 ```
 
-Linux, macOS, and Windows on x64 and ARM64 are supported. Archives without Node.js, checksums, and building from source are in the [installation guide](docs/installation.md).
+From version 0.1.0 on, `npm install -D @kest-sh/cli` will install the program for Linux, macOS, and Windows on x64 and ARM64. **The packages are not published yet.** The [installation guide](docs/installation.md) has the details.
 
 ### Check and build
 
 ```bash
-npx kest init     # only for a new project without a tsconfig.json
-npx kest check
-npx kest build
+kest init     # only for a new project without a tsconfig.json
+kest check
+kest build
 ```
 
 ```json

@@ -123,6 +123,77 @@ fn a_project_without_sources_does_not_stop_the_others() {
     assert_eq!(report(&directory, &["check", "-p", "data"]).0, 3);
 }
 
+/// Each project names the JavaScript that it imports, and the output of a referenced project is not taken for some.
+#[test]
+fn javascript_behind_a_declaration_is_named_in_its_own_project() {
+    let base = "export { load } from \"./.legacy/store.js\";\n";
+    let directory = pair("references-described", base);
+    write(&directory, "base/src/.legacy/store.d.ts", "export declare const load: () => number;\n");
+    assert_eq!(report(&directory, &["check"]).1["uncovered"], serde_json::json!([]));
+    write(&directory, "base/src/.legacy/store.js", "export const load = () => JSON.parse(\"1\");\n");
+    let (code, found) = report(&directory, &["check", "--require-coverage"]);
+    assert_eq!((code, errors(&found)), (1, vec!["COV001"]), "{found:#}");
+    assert_eq!(found["uncovered"], serde_json::json!(["base/src/.legacy/store.js"]));
+
+    // Built, so that `dist` holds JavaScript and declarations.
+    let directory = pair("references-built", GOOD);
+    for _ in 0..2 {
+        let (code, found) = report(&directory, &["build", "--require-coverage"]);
+        assert_eq!((code, &found["uncovered"]), (0, &serde_json::json!([])), "{found:#}");
+    }
+}
+
+/// A package can describe its own output by hand. What the build writes there was checked as its source. What the build
+/// does not write was not.
+#[test]
+fn output_of_a_checked_source_is_not_named() {
+    let config = |reference: &str| {
+        format!(
+            r#"{{ "compilerOptions": {{ "target": "es2022", "module": "nodenext", "types": [], "composite": true,
+                "rootDir": "src", "outDir": "dist" }}, "include": ["src"], "references": [{reference}] }}"#
+        )
+    };
+    let package = r##"{ "name": "base", "type": "module",
+        "imports": { "#own/*": { "types": "./types/*.d.ts", "default": "./dist/*.js" } },
+        "exports": { "./*": { "types": "./types/*.d.ts", "default": "./dist/*.js" } } }"##;
+    let types = "export declare const load: () => number;\n";
+    let directory = scratch(
+        "references-output",
+        &[
+            ("tsconfig.json", r#"{ "files": [], "references": [{ "path": "app" }] }"#),
+            ("base/package.json", package),
+            ("base/tsconfig.json", &config("")),
+            ("base/types/store.d.ts", types),
+            ("base/types/other.d.ts", types),
+            ("base/src/store.ts", GOOD),
+            ("base/dist/store.js", "export const load = () => 1;\n"),
+            ("base/dist/other.js", "export const load = () => JSON.parse(\"1\");\n"),
+            ("app/tsconfig.json", &config(r#"{ "path": "../base" }"#)),
+            ("app/package.json", r#"{ "type": "module" }"#),
+        ],
+    );
+    let uses = |name: &str| format!("import {{ load }} from \"{name}\";\nexport const own = (): number => load();\n");
+    write(&directory, "app/src/index.ts", "export const a = 1;\n");
+    for (name, expected) in
+        [("#own/store", serde_json::json!([])), ("#own/other", serde_json::json!(["base/dist/other.js"]))]
+    {
+        write(&directory, "base/src/use.ts", &uses(name));
+        let (_, found) = report(&directory, &["check"]);
+        assert_eq!((errors(&found), &found["uncovered"]), (vec![], &expected), "{name}: {found:#}");
+    }
+    // Another package may be built by any tool, so what it publishes with declarations is taken as it is.
+    #[cfg(unix)]
+    {
+        write(&directory, "base/src/use.ts", "export const b = 1;\n");
+        link(&directory.join("app/node_modules/base"), "../../base");
+        for name in ["base/store", "base/other"] {
+            write(&directory, "app/src/index.ts", &uses(name));
+            let (_, found) = report(&directory, &["check"]);
+            assert_eq!((errors(&found), &found["uncovered"]), (vec![], &serde_json::json!([])), "{name}: {found:#}");
+        }
+    }
+}
+
 #[cfg(unix)]
 fn link(from: &Path, to: &str) {
     fs::create_dir_all(from.parent().unwrap()).unwrap();

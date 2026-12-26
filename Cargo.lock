@@ -324,6 +324,7 @@ dependencies = [
  "tsrs_core",
  "tsrs_diagnostics",
  "tsrs_lint",
+ "tsrs_module",
  "tsrs_scanner",
  "tsrs_tsoptions",
  "tsrs_vfs",

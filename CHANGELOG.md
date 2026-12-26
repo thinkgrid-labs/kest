@@ -5,7 +5,12 @@ The version of Kest and the version of its policy are separate. The policy chang
 
 ## 0.1.0
 
-The first public release. Policy 0.6, compiler tsrs 7.1.0 (TypeScript 7.1.2).
+Not released yet. This will be the first public release, after milestone M4. Policy 0.7, compiler tsrs 7.1.0 (TypeScript
+7.1.2).
+
+- Policy 0.7: JavaScript behind a hand-written declaration is COV001 wherever it is, also in a hidden directory. PRM001
+  finds handlers that always fail and promises passed to a function that ignores them. PRM002 looks at each side of a
+  condition. PRM003 follows a promise under a second name and in lists that a function fills.
 
 - `kest check` and `kest build`: strict TypeScript with rules that code, comments and settings cannot turn off. Nothing is
   written unless everything passes.

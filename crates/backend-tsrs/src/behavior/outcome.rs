@@ -4,7 +4,7 @@
 //! What a name means is always looked up. A function that is called `setTimeout` or an object that is called `console`
 //! counts as the one of the platform only if it is declared there.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use tsrs_ast::{Kind, Node, OuterExpressionKinds, Symbol};
 use tsrs_checker::{Type, TypeFlags};
@@ -38,6 +38,14 @@ pub(super) struct Outcomes<'a, 'c> {
     fates: HashMap<(P<Node>, u8), Fate>,
     calm: HashMap<(P<Node>, u8), bool>,
     waiting: HashMap<(P<Node>, u8), bool>,
+    /// Whether a function ignores its parameter at a position.
+    ignored: HashMap<(P<Node>, usize), bool>,
+    /// Whether a function always fails when it is a handler.
+    pub(super) failing: HashMap<P<Node>, bool>,
+    /// Whether a method only works on its object.
+    pub(super) unbound: HashMap<P<Node>, bool>,
+    /// The members that each class assigns itself. None if it could assign any of them.
+    pub(super) assigned: HashMap<P<Node>, Option<HashSet<&'static str>>>,
 }
 
 /// `value` without parentheses and type assertions.
@@ -95,7 +103,17 @@ fn returned(function: P<Node>) -> Vec<P<Node>> {
 
 impl<'a, 'c> Outcomes<'a, 'c> {
     pub(super) fn new(context: &'a mut RuleContext<'c>) -> Self {
-        Self { context, left: 0, fates: HashMap::new(), calm: HashMap::new(), waiting: HashMap::new() }
+        Self {
+            context,
+            left: 0,
+            fates: HashMap::new(),
+            calm: HashMap::new(),
+            waiting: HashMap::new(),
+            ignored: HashMap::new(),
+            failing: HashMap::new(),
+            unbound: HashMap::new(),
+            assigned: HashMap::new(),
+        }
     }
 
     /// Allows `steps` nodes to be looked at from now on.
@@ -133,7 +151,7 @@ impl<'a, 'c> Outcomes<'a, 'c> {
         element.is_some_and(|element| self.is_promise(element))
     }
 
-    fn is_promise_value(&mut self, value: P<Node>) -> bool {
+    pub(super) fn is_promise_value(&mut self, value: P<Node>) -> bool {
         let value_type = self.context.checker.get_type_at_location(value);
         self.is_promise(value_type)
     }
@@ -151,7 +169,7 @@ impl<'a, 'c> Outcomes<'a, 'c> {
     }
 
     /// Whether `value` is the global called `name`.
-    fn is_global(&mut self, value: P<Node>, name: &str) -> bool {
+    pub(super) fn is_global(&mut self, value: P<Node>, name: &str) -> bool {
         value.kind() == Kind::Identifier
             && value.text() == name
             && symbol_of(value, self.context).is_some_and(|symbol| self.is_from_platform(symbol))
@@ -236,17 +254,74 @@ impl<'a, 'c> Outcomes<'a, 'c> {
         functions.next().filter(|_| functions.next().is_none())
     }
 
+    /// The same, if no other function can take its place, as one can for a method or a property.
+    pub(super) fn fixed_function(&mut self, callee: P<Node>) -> Option<P<Node>> {
+        let function = self.implementation(callee)?;
+        let is_fixed = function.kind() == Kind::FunctionDeclaration
+            || function == bare(callee)
+            || function.parent().is_some_and(|parent| parent.kind() == Kind::VariableDeclaration);
+        is_fixed.then_some(function)
+    }
+
+    /// Whether calling `callee` does nothing with the argument at `index`: the function is written out, and does not
+    /// mention the parameter, except to discard it.
+    pub(super) fn ignores(&mut self, callee: P<Node>, index: usize) -> bool {
+        let Some(function) = self.fixed_function(callee) else { return false };
+        if let Some(&known) = self.ignored.get(&(function, index)) {
+            return known;
+        }
+        let ignores = self.never_mentions(function, index);
+        self.ignored.insert((function, index), ignores);
+        ignores
+    }
+
+    fn never_mentions(&mut self, function: P<Node>, index: usize) -> bool {
+        let Some(before) = function.parameters().get(..=index) else { return false };
+        // `this` as the first parameter takes no argument.
+        let is_this = before
+            .first()
+            .and_then(|first| first.name())
+            .is_some_and(|name| name.kind() == Kind::Identifier && name.text() == "this");
+        if is_this || before.iter().any(|&one| utils::is_rest_parameter_declaration(one)) {
+            return false;
+        }
+        let Some(name) = before.last().and_then(|parameter| parameter.name()) else { return false };
+        if name.kind() != Kind::Identifier {
+            return false;
+        }
+        let (mut nodes, mut is_mentioned) = (0_usize, false);
+        below(function, &mut |node| {
+            nodes = nodes.saturating_add(1);
+            is_mentioned |= node.kind() == Kind::Identifier
+                && node != name
+                && (node.text() == name.text() || node.text() == "arguments")
+                && node.parent().is_none_or(|parent| parent.kind() != Kind::VoidExpression);
+            !is_mentioned
+        });
+        self.spend(nodes) && !is_mentioned
+    }
+
+    /// Whether a call such as `process.exit()` never comes back.
+    pub(super) fn never_returns(&mut self, call: P<Node>) -> bool {
+        self.context.checker.get_type_at_location(call).flags().intersects(TypeFlags::Never)
+    }
+
     /// What can happen to the promise that `value` gives.
     pub(super) fn fate(&mut self, value: P<Node>) -> Fate {
         self.fate_within(value, STEPS)
     }
 
-    /// What can happen to the promises in the list that `value` gives. Only lists that `map` makes are followed.
+    /// What can happen to the promises in the list that `value` gives. Only lists that `map` makes or that are
+    /// written out are followed.
     pub(super) fn fate_of_list(&mut self, value: P<Node>) -> Fate {
         let value = bare(value);
         let is_mapped = value.kind() == Kind::CallExpression
             && member(bare(value.as_call_expression().expression)).is_some_and(|(_, name)| name == "map");
-        if is_mapped { self.fate_of_list_within(value, STEPS) } else { Fate::Elsewhere }
+        if is_mapped || value.kind() == Kind::ArrayLiteralExpression {
+            self.fate_of_list_within(value, STEPS)
+        } else {
+            Fate::Elsewhere
+        }
     }
 
     fn fate_of_list_within(&mut self, value: P<Node>, steps: u8) -> Fate {

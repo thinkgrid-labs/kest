@@ -111,6 +111,8 @@ pub(super) struct Walk<'w, 'a, 'c> {
     numbers: HashMap<P<Node>, usize>,
     /// Each variable with each promise that starts in it, in order.
     started_in: Vec<(usize, usize)>,
+    /// The other variables that a promise is also stored in.
+    shared: HashMap<usize, Vec<usize>>,
     targets: Vec<Target>,
     tries: Vec<Try>,
     /// Promises that a loop leaves open for its next round.
@@ -188,6 +190,7 @@ impl<'w, 'a, 'c> Walk<'w, 'a, 'c> {
             started: Vec::new(),
             numbers: HashMap::new(),
             started_in: Vec::new(),
+            shared: HashMap::new(),
             targets: Vec::new(),
             tries: Vec::new(),
             carried: HashMap::new(),
@@ -213,8 +216,16 @@ impl<'w, 'a, 'c> Walk<'w, 'a, 'c> {
         join(a, b)
     }
 
-    fn variable(&self, number: usize) -> Option<&'w Variable> {
-        self.variables.get(self.started.get(number)?.variable)
+    /// The variables that a promise was stored in, on any way.
+    fn holders(&self, number: usize) -> impl Iterator<Item = usize> {
+        let others = self.shared.get(&number).into_iter().flatten().copied();
+        self.started.get(number).map(|started| started.variable).into_iter().chain(others)
+    }
+
+    /// Whether every variable that holds a promise ends with `scope`.
+    fn ends_within(&self, number: usize, scope: Span) -> bool {
+        self.holders(number)
+            .all(|variable| self.variables.get(variable).is_some_and(|variable| inside(variable.scope, scope)))
     }
 
     /// The followed variable that `name` refers to.
@@ -291,9 +302,7 @@ impl<'w, 'a, 'c> Walk<'w, 'a, 'c> {
     fn close(&mut self, way: Reached, scope: Span, shown: Span) -> Reached {
         let mut way = way?;
         let end = Span { start: shown.end.saturating_sub(1).max(shown.start), end: shown.end };
-        self.lose(&mut way, Role::DroppedHere, end, &|walk, number| {
-            walk.variable(number).is_some_and(|variable| inside(variable.scope, scope))
-        });
+        self.lose(&mut way, Role::DroppedHere, end, &|walk, number| walk.ends_within(number, scope));
         Some(way)
     }
 
@@ -303,17 +312,17 @@ impl<'w, 'a, 'c> Walk<'w, 'a, 'c> {
         let mut mentioned = Vec::new();
         for finally in self.tries.iter().skip(kept).filter_map(|one| one.finally) {
             for &(number, _) in &way.open {
-                let Some(started) = self.started.get(number) else { continue };
-                if self.variables.get(started.variable).is_some_and(|variable| variable.is_used_in(finally)) {
-                    mentioned.push(started.variable);
-                }
+                let is_used = |&variable: &usize| {
+                    self.variables.get(variable).is_some_and(|variable| variable.is_used_in(finally))
+                };
+                mentioned.extend(self.holders(number).find(is_used));
             }
         }
         for variable in mentioned {
             way = self.settle(variable, way);
         }
         self.lose(&mut way, Role::DroppedHere, span(place), &|walk, number| {
-            scope.is_none_or(|scope| walk.variable(number).is_some_and(|variable| inside(variable.scope, scope)))
+            scope.is_none_or(|scope| walk.ends_within(number, scope))
         });
         way
     }
@@ -333,10 +342,11 @@ impl<'w, 'a, 'c> Walk<'w, 'a, 'c> {
             return self.join(yes, no);
         }
         self.depth = self.depth.saturating_sub(1);
-        let mut way = self.value(value, way, Use::Taken)?;
-        for number in self.take(variable, &mut way) {
-            self.note(number, Role::OverwrittenHere, span(whole));
+        if let Some(source) = self.followed(value).filter(|&source| source != variable) {
+            return self.share(source, variable, whole, way);
         }
+        let mut way = self.value(value, way, Use::Taken)?;
+        self.replace(variable, whole, &mut way);
         let value_type = self.outcomes.context.checker.get_type_at_location(value);
         let is_list = self.variables.get(variable).is_some_and(|variable| variable.is_list);
         let fate = if is_list {
@@ -346,9 +356,42 @@ impl<'w, 'a, 'c> Walk<'w, 'a, 'c> {
         } else {
             Fate::Unclear
         };
-        if fate != Fate::CanFail {
-            return Some(way);
+        if fate == Fate::CanFail {
+            self.start(variable, place, value, &mut way);
         }
+        Some(way)
+    }
+
+    /// The promise in `source` gets `variable` as another name.
+    fn share(&mut self, source: usize, variable: usize, whole: P<Node>, way: Reached) -> Reached {
+        let mut way = way?;
+        self.replace(variable, whole, &mut way);
+        let first = self.started_in.partition_point(|&(other, _)| other < source);
+        let all = self.started_in.iter().skip(first).take_while(|&&(other, _)| other == source);
+        let numbers: Vec<usize> = all.map(|&(_, number)| number).collect();
+        self.outcomes.spend(numbers.len());
+        for number in numbers {
+            if let Err(at) = self.started_in.binary_search(&(variable, number)) {
+                self.started_in.insert(at, (variable, number));
+                self.shared.entry(number).or_default().push(variable);
+            }
+        }
+        Some(way)
+    }
+
+    /// `variable` gets another value. A promise with another name may still be handled through that one.
+    fn replace(&mut self, variable: usize, whole: P<Node>, way: &mut Way) {
+        for number in self.take(variable, way) {
+            if self.shared.contains_key(&number) {
+                self.settle_in_tries(number);
+            } else {
+                self.note(number, Role::OverwrittenHere, span(whole));
+            }
+        }
+    }
+
+    /// The promise that `value` makes is open from here on, in `variable`.
+    fn start(&mut self, variable: usize, place: P<Node>, value: P<Node>, way: &mut Way) {
         let next = self.started.len();
         // One promise for each expression that makes one, and not for each variable.
         let number = *self.numbers.entry(value).or_insert(next);
@@ -359,6 +402,16 @@ impl<'w, 'a, 'c> Walk<'w, 'a, 'c> {
         }
         if let Err(at) = way.open.binary_search_by_key(&number, |&(number, _)| number) {
             way.open.insert(at, (number, way.facts.clone()));
+        }
+    }
+
+    /// `list.push(...)` handles nothing that is in the list, and adds to it.
+    fn push(&mut self, list: usize, place: P<Node>, values: &[P<Node>], way: Way) -> Reached {
+        let mut way = values.iter().try_fold(way, |way, &value| self.value(value, Some(way), Use::Taken))?;
+        for value in values.iter().map(|&value| bare(value)) {
+            if self.outcomes.is_promise_value(value) && self.outcomes.fate(value) == Fate::CanFail {
+                self.start(list, place, value, &mut way);
+            }
         }
         Some(way)
     }
@@ -794,6 +847,9 @@ impl<'w, 'a, 'c> Walk<'w, 'a, 'c> {
             let (object, name) = (bare(callee.expression()?), callee.name()?.text());
             if let Some(variable) = self.followed(object) {
                 let is_list = self.variables.get(variable).is_some_and(|variable| variable.is_list);
+                if name == "push" && self.variables.get(variable).is_some_and(|variable| variable.is_own_list) {
+                    return self.push(variable, object, node.arguments(), way?);
+                }
                 // The arguments come first: `saved.catch(await handler())` waits without a handler.
                 receiver = (is_list || matches!(name, "then" | "catch" | "finally")).then_some(variable);
             } else {
@@ -812,7 +868,13 @@ impl<'w, 'a, 'c> Walk<'w, 'a, 'c> {
         } else {
             Use::Taken
         };
-        let way = arguments.iter().fold(way, |way, &argument| self.value(argument, way, how));
+        // After a spread it is not known which parameter gets an argument.
+        let known = arguments.iter().take_while(|argument| argument.kind() != Kind::SpreadElement).count();
+        let way = arguments.iter().enumerate().fold(way, |way, (index, &argument)| {
+            let is_ignored =
+                index < known && self.followed(bare(argument)).is_some() && self.outcomes.ignores(callee, index);
+            self.value(argument, way, if is_ignored { Use::Read } else { how })
+        });
         match receiver {
             Some(variable) => Some(self.settle(variable, way?)),
             None => way,
@@ -853,7 +915,7 @@ impl<'w, 'a, 'c> Walk<'w, 'a, 'c> {
                 let after = self.value(expression, Some(way), Use::Discarded);
                 let is_call = bare(expression).kind() == Kind::CallExpression;
                 // `process.exit()` and functions that only throw.
-                if is_call && self.type_of(expression).flags().intersects(TypeFlags::Never) { None } else { after }
+                if is_call && self.outcomes.never_returns(expression) { None } else { after }
             }
             Kind::IfStatement => self.choice(node, way),
             Kind::LabeledStatement => {
@@ -1134,7 +1196,7 @@ impl<'w, 'a, 'c> Walk<'w, 'a, 'c> {
         self.ahead = outside;
         let again = self.forget_changes(again, place);
         let mut open = self.forget_locals(again, place).unwrap_or_default().open;
-        open.retain(|&(number, _)| self.variable(number).is_some_and(|variable| !inside(variable.scope, place)));
+        open.retain(|&(number, _)| !self.ends_within(number, place));
         let open = Rc::new(open);
         self.carried.insert(one.node, Rc::clone(&open));
         open

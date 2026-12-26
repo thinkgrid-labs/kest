@@ -29,11 +29,11 @@ security audit, and not a collection of style rules.
 |---|---|---|
 | M1 | Mandatory type strictness, verified builds, exceptions and baselines | Done |
 | M2 | Make strictness practical in real projects, without weakening it: approved promise functions, guides for adoption, CI and coding agents, validation on real projects | Done |
-| M3 | Behavioral and runtime safety analysis | In progress: promises that lose their failure (PRM003, PRM004) |
-| 0.1.0 | First public release: npm packages, programs for six platforms, guides for frameworks | Prepared |
+| M3 | Behavioral and runtime safety analysis | In progress: promises that lose their failure (PRM003, PRM004), handlers that fail themselves, JavaScript behind declarations |
 | M4 | Security-oriented static analysis | Approved, not started |
+| 0.1.0 | First public release: npm packages, programs for six platforms, guides for frameworks | Prepared. Waits until M4 is done |
 
-There are no dates. Of M3, only the rules named above exist. Nothing from M4 does. The examples below show the direction.
+There are no dates. Until 0.1.0, Kest is [built from source](installation.md#from-source). Of M3, only the rules named above exist. Nothing from M4 does. The examples below show the direction.
 Which rules are built is decided at the start of each milestone.
 
 ### M3: behavioral and runtime safety
