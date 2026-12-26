@@ -167,7 +167,7 @@ COV001 names, in the directory of the root `tsconfig.json` and below:
 And wherever it is, also in a hidden directory or behind a link:
 
 - JavaScript that a checked source imports, whether or not a hand-written declaration describes it. The declaration says
-  what the code is meant to do. Nothing compares the two
+  what the code is meant to do. Nothing compares the two. Output that a build writes from a checked source is left out
 
 It does not name JavaScript that nothing imports in a directory of its own, in a hidden directory, in the directory of a
 package (`eslint.config.js`), or beside a source of the same name, which is taken for compiled output. It knows nothing of

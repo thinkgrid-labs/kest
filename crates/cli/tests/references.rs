@@ -143,6 +143,58 @@ fn javascript_behind_a_declaration_is_named_in_its_own_project() {
     }
 }
 
+/// A package can describe its own output by hand. What the build writes there was checked as its source, also for a
+/// project that references it. What the build does not write was not.
+#[test]
+fn output_of_a_checked_source_is_not_named() {
+    let config = |reference: &str| {
+        format!(
+            r#"{{ "compilerOptions": {{ "target": "es2022", "module": "nodenext", "types": [], "composite": true,
+                "rootDir": "src", "outDir": "dist" }}, "include": ["src"], "references": [{reference}] }}"#
+        )
+    };
+    let package = r##"{ "name": "base", "type": "module",
+        "imports": { "#own/*": { "types": "./types/*.d.ts", "default": "./dist/*.js" } },
+        "exports": { "./*": { "types": "./types/*.d.ts", "default": "./dist/*.js" } } }"##;
+    let types = "export declare const load: () => number;\n";
+    let directory = scratch(
+        "references-output",
+        &[
+            ("tsconfig.json", r#"{ "files": [], "references": [{ "path": "app" }] }"#),
+            ("base/package.json", package),
+            ("base/tsconfig.json", &config("")),
+            ("base/types/store.d.ts", types),
+            ("base/types/other.d.ts", types),
+            ("base/src/store.ts", GOOD),
+            ("base/dist/store.js", "export const load = () => 1;\n"),
+            ("base/dist/other.js", "export const load = () => JSON.parse(\"1\");\n"),
+            ("app/tsconfig.json", &config(r#"{ "path": "../base" }"#)),
+            ("app/package.json", r#"{ "type": "module" }"#),
+        ],
+    );
+    let uses = |name: &str| format!("import {{ load }} from \"{name}\";\nexport const own = (): number => load();\n");
+    write(&directory, "app/src/index.ts", "export const a = 1;\n");
+    for (name, expected) in
+        [("#own/store", serde_json::json!([])), ("#own/other", serde_json::json!(["base/dist/other.js"]))]
+    {
+        write(&directory, "base/src/use.ts", &uses(name));
+        let (_, found) = report(&directory, &["check"]);
+        assert_eq!((errors(&found), &found["uncovered"]), (vec![], &expected), "{name}: {found:#}");
+    }
+    #[cfg(unix)]
+    {
+        write(&directory, "base/src/use.ts", "export const b = 1;\n");
+        link(&directory.join("app/node_modules/base"), "../../base");
+        for (name, expected) in
+            [("base/store", serde_json::json!([])), ("base/other", serde_json::json!(["base/dist/other.js"]))]
+        {
+            write(&directory, "app/src/index.ts", &uses(name));
+            let (_, found) = report(&directory, &["check"]);
+            assert_eq!((errors(&found), &found["uncovered"]), (vec![], &expected), "{name}: {found:#}");
+        }
+    }
+}
+
 #[cfg(unix)]
 fn link(from: &Path, to: &str) {
     fs::create_dir_all(from.parent().unwrap()).unwrap();

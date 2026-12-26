@@ -1,6 +1,6 @@
 //! One project loaded into tsrs.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -9,7 +9,7 @@ use kest_core::{
     Analysis, Artifact, ArtifactSink, BackendError, Check, DeclarationSink, Description, Finding, FindingKind, Input,
     MAX_FINDINGS, Mode, ProjectRequest, ProvisionalDeclaration, Session,
 };
-use tsrs_ast::{Node, SourceFile};
+use tsrs_ast::{Kind, Node, SourceFile};
 use tsrs_compiler::projectreferencefilemapper::resolution_host_for;
 use tsrs_compiler::{Checker, Context, EmitOnly, EmitOptions, Program, ProgramOptions, WriteFileData};
 use tsrs_core::{CompilerOptions, P, Tristate, tspath};
@@ -257,12 +257,10 @@ impl TsrsSession {
         let mut found: BTreeSet<&str> =
             imports.map(|(_, module)| module.resolved_file_name).filter(|name| is_javascript(name)).collect();
 
-        let mut resolver = None;
+        let (mut resolver, mut outputs) = (None, None);
         for &file in files.iter().filter(|file| !file.is_declaration_file()) {
             for &name in file.imports() {
-                if tsrs_ast::is_part_of_type_only_import_or_export_declaration(name)
-                    || !self.is_described(name, file, program)
-                {
+                if is_type_only(name) || !self.is_described(name, file, program) {
                     continue;
                 }
                 let resolver = resolver.get_or_insert_with(|| runtime_resolver(program));
@@ -270,7 +268,10 @@ impl TsrsSession {
                 let (module, _) = resolver
                     .resolve_module_name(name.text(), file.file_name(), mode, None)
                     .map_err(BackendError::Failed)?;
-                found.insert(module.resolved_file_name);
+                let what_runs = module.resolved_file_name;
+                if !what_runs.is_empty() && !outputs.get_or_insert_with(|| outputs_of(program)).contains(what_runs) {
+                    found.insert(what_runs);
+                }
             }
         }
         let is_unchecked = |name: &&str| {
@@ -464,6 +465,36 @@ fn is_typescript(name: &str) -> bool {
 
 fn is_typescript_source(file: P<SourceFile>) -> bool {
     !file.is_declaration_file() && is_typescript(file.file_name())
+}
+
+/// Whether only types are taken from the module that is named here, so that it is not loaded.
+fn is_type_only(name: P<Node>) -> bool {
+    let Some(import) = tsrs_ast::try_get_import_from_module_specifier(name) else { return false };
+    match import.kind() {
+        Kind::ImportDeclaration | Kind::JSImportDeclaration => {
+            import.import_clause().is_some_and(|clause| clause.is_type_only())
+        }
+        Kind::ExportDeclaration | Kind::ImportEqualsDeclaration => import.is_type_only(),
+        Kind::ImportType => true,
+        _ => false,
+    }
+}
+
+/// What a build writes from the sources of this project and of those that it references. All of them are verified in the
+/// same run, so a file that is found there has been checked in the form of its source.
+fn outputs_of(program: &'static Program) -> HashSet<String> {
+    let mut outputs = HashSet::new();
+    let mut add = |config: P<ParsedCommandLine>| {
+        if config.compiler_options().is_some_and(|options| !options.no_emit.is_true()) {
+            outputs.extend(config.get_output_file_names());
+        }
+    };
+    add(program.command_line());
+    program.range_resolved_project_reference(|_, config, _, _| {
+        config.into_iter().for_each(&mut add);
+        true
+    });
+    outputs
 }
 
 /// Finds modules as the compiler does, but looks for what runs and not for what describes it.
