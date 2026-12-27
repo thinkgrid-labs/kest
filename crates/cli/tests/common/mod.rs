@@ -98,6 +98,21 @@ pub fn scratch(test: &str, given: &[(&str, &str)]) -> PathBuf {
     directory
 }
 
+/// The same with the declarations of the packages that the security rules know, among them those of Node.js.
+pub fn scratch_with_libraries(test: &str, given: &[(&str, &str)]) -> PathBuf {
+    let config = TSCONFIG.replacen(
+        "\"types\": []",
+        "\"types\": [\"node\"], \"lib\": [\"es2022\"], \"experimentalDecorators\": true",
+        1,
+    );
+    let directory = scratch(test, &[("tsconfig.json", &config), ("package.json", "{ \"type\": \"module\" }")]);
+    copy(&fixtures().join("libraries"), &directory.join("node_modules"));
+    for (path, text) in given {
+        write(&directory, path, text);
+    }
+    directory
+}
+
 pub const TSCONFIG: &str = r#"{
   "compilerOptions": {
     "target": "es2022", "module": "nodenext", "types": [], "rootDir": "src", "outDir": "dist", "declaration": true

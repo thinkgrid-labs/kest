@@ -6,7 +6,7 @@ mod common;
 use std::collections::BTreeSet;
 use std::fs;
 
-use common::{TSCONFIG, errors, fixtures, json, names, project, report, run, scratch, write};
+use common::{TSCONFIG, copy, errors, fixtures, json, names, project, report, run, scratch, write};
 use kest_core::Rule;
 use serde_json::Value;
 
@@ -108,11 +108,24 @@ fn examples_are_wrong_and_right_as_claimed() {
     let guard = "const isConfig = (value: unknown): value is Config =>\n  typeof value === \"object\" && value !== null \
                  && \"port\" in value && typeof value.port === \"number\";\n";
     let config = TSCONFIG.replacen("\"target\"", "\"jsx\": \"preserve\", \"target\"", 1);
+    let security = "import { McpServer } from \"@modelcontextprotocol/sdk/server/mcp.js\";\nimport { z } from \"zod\";\n\
+        import { exec, execFile } from \"node:child_process\";\nimport { promisify } from \"node:util\";\n\
+        import { readFile } from \"node:fs/promises\";\nimport https from \"node:https\";\n\
+        const execAsync = promisify(exec);\nconst execFileAsync = promisify(execFile);\nconst host = \"example.com\";\n\
+        const read = (): void => {};\nconst server = new McpServer({ name: \"s\", version: \"1\" });\n";
     let approval = serde_json::json!({ "version": 1, "typeTests": [{ "file": "src/example.tsx", "owner": "docs",
         "reason": "shows how a type test works", "expires": kest_core::Date::today().plus_days(9) }] });
-    for rule in Rule::ALL {
-        let Some((wrong, right)) = rule.example() else { continue };
-        let directory = scratch("examples", &[("tsconfig.json", &config), ("src/context.ts", library)]);
+    let check = |rule: Rule| {
+        let Some((wrong, right)) = rule.example() else { return };
+        let (mut config, mut context) = (config.clone(), context);
+        if matches!(rule, Rule::ShellInjection | Rule::UnverifiedTls) {
+            config = config.replacen("\"types\": []", "\"types\": [\"node\"], \"lib\": [\"es2022\"]", 1);
+            context = security;
+        }
+        let given = [("tsconfig.json", config.as_str()), ("src/context.ts", library)];
+        let directory = scratch(&format!("examples-{}", rule.code()), &given);
+        copy(&fixtures().join("libraries"), &directory.join("node_modules"));
+        write(&directory, "package.json", "{ \"type\": \"module\" }");
         if rule == Rule::TypeTest {
             write(&directory, "strict-exceptions.json", &approval.to_string());
         }
@@ -123,12 +136,20 @@ fn examples_are_wrong_and_right_as_claimed() {
                 Rule::MisusedPromise => format!("const button = {code};"),
                 _ => code.to_owned(),
             };
-            write(&directory, "src/example.tsx", &format!("{context}{{\n{code}\n}}\n"));
-            let (_, found) = report(&directory, &["check"]);
-            let found = errors(&found).into_iter().collect::<BTreeSet<_>>();
-            assert_eq!(found.contains(rule.code()), !is_right, "{}: {found:?} in\n{code}", rule.code());
-            assert!(!is_right || found.is_empty(), "{}: {found:?} in\n{code}", rule.code());
+            write(&directory, "src/example.tsx", &format!("{context}{{\n{code}\n}}\nexport {{}};\n"));
+            let (_, report) = report(&directory, &["check"]);
+            let found = errors(&report).into_iter().collect::<BTreeSet<_>>();
+            assert_eq!(found.contains(rule.code()), !is_right, "{}: {report:#} in\n{code}", rule.code());
+            assert!(!is_right || found.is_empty(), "{}: {report:#} in\n{code}", rule.code());
         }
+    };
+    // Each has a directory of its own, so a few can run at once.
+    for rules in Rule::ALL.chunks(4) {
+        std::thread::scope(|scope| {
+            for rule in rules {
+                scope.spawn(|| check(*rule));
+            }
+        });
     }
 }
 

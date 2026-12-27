@@ -1,0 +1,411 @@
+//! The security rules: input from outside that reaches a shell, and connections that accept any certificate.
+#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
+mod common;
+
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+use std::path::Path;
+
+use common::{TSCONFIG, errors, files, report, run, scratch_with_libraries, write};
+use kest_core::Date;
+use serde_json::{Value, json};
+
+const IMPORTS: &str = r#"import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { exec, execFileSync, execSync, spawnSync } from "node:child_process";
+import { createServer } from "node:http";
+import { promisify } from "node:util";
+import { z } from "zod";
+import express from "express";
+export const server = new McpServer({ name: "s", version: "1" });
+export const app = express();
+export const say = (text: string) => ({ content: [{ type: "text" as const, text }] });
+export const all = [exec, execFileSync, execSync, spawnSync, createServer, promisify, z];
+"#;
+
+const CONNECTIONS: &str = r#"import https, { Agent, createServer, get } from "node:https";
+import * as undici from "undici";
+import { Pool } from "pg";
+export const all = [https, Agent, createServer, get, undici, Pool];
+"#;
+
+/// Checks one project with a file for each case, and compares the security findings in each file.
+fn check_all(test: &str, head: &str, cases: &[&str], expected: &[&str]) {
+    let directory = scratch_with_libraries(test, &[]);
+    for (index, code) in cases.iter().enumerate() {
+        write(&directory, &format!("src/case{index}.ts"), &format!("{head}{code}\n"));
+    }
+    let (_, found) = report(&directory, &["check"]);
+    assert_eq!(found["error"], Value::Null, "{found:#}");
+    let mut codes: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for one in found["diagnostics"].as_array().unwrap() {
+        let code = one["code"].as_str().unwrap();
+        assert_ne!(code, "TSC001", "the case is no valid program: {one:#}");
+        if code.starts_with("SEC") {
+            codes.entry(one["location"]["file"].as_str().unwrap()).or_default().push(code);
+        }
+    }
+    for (index, code) in cases.iter().enumerate() {
+        let codes = codes.remove(format!("src/case{index}.ts").as_str()).unwrap_or_default();
+        assert_eq!(codes, expected, "{code}");
+    }
+}
+
+#[test]
+fn input_that_reaches_a_shell_is_reported() {
+    check_all(
+        "security-shell",
+        IMPORTS,
+        &[
+            "server.tool(\"x\", { h: z.string() }, async ({ h }) => say(execSync(`ping ${h}`)));",
+            "server.registerTool(\"x\", { inputSchema: { h: z.string().min(1) } }, async (a) => say(execSync(\"ping \" + a.h)));",
+            "const go = promisify(exec);\nserver.tool(\"x\", { h: z.string() }, async ({ h }) => say((await go(`ping ${h}`)).stdout));",
+            "createServer((req, res) => { res.end(execSync(`ls ${req.headers[\"x-dir\"]}`)); });",
+            "createServer((req, res) => { const { searchParams } = new URL(req.url ?? \"/\", \"http://a\"); res.end(execSync(`ls ${searchParams.get(\"d\")}`)); });",
+            "app.get(\"/x\", (req, res) => { res.send(execSync(`ls ${req.query[\"d\"]}`)); });",
+            // The other ways to start a shell.
+            "app.get(\"/x\", (req, res) => { res.send(spawnSync(\"ls\", [String(req.query[\"d\"])], { shell: true }).stdout); });",
+            "app.get(\"/x\", (req, res) => { res.send(execFileSync(\"sh\", [\"-c\", `ls ${req.params[\"d\"]}`])); });",
+            // Followed through functions, variables, lists and objects of the project.
+            "const low = (c: string) => execSync(c);\nconst high = (d: string) => low(`ls ${d}`);\napp.get(\"/x\", (req, res) => { res.send(high(String(req.query[\"d\"]))); });",
+            "app.get(\"/x\", (req, res) => { let c = \"ls\"; if (req.query[\"d\"]) { c += ` ${req.query[\"d\"]}`; } res.send(execSync(c)); });",
+            "app.get(\"/x\", (req, res) => { const parts = [\"ls\"]; parts.push(String(req.query[\"d\"])); res.send(execSync(parts.join(\" \"))); });",
+            // Nothing that is only said makes a value safe.
+            "app.get(\"/x\", (req, res) => { const d = req.query[\"d\"] as \"a\" | \"b\"; res.send(execSync(`ls ${d}`)); });",
+            "const sanitize = (text: string): string => text.trim();\napp.get(\"/x\", (req, res) => { res.send(execSync(`ls ${sanitize(String(req.query[\"d\"]))}`)); });",
+            "app.get(\"/x\", (req, res) => { /* kest-ignore: checked above */ res.send(execSync(`ls ${req.query[\"d\"]}`)); });",
+            // A check of something else, after the use, on another way, or of a value that is replaced.
+            "app.get(\"/x\", (req, res) => { if (!/^a$/.test(String(req.query[\"other\"]))) return; res.send(execSync(`ls ${req.query[\"d\"]}`)); });",
+            "app.get(\"/x\", (req, res) => { const d = String(req.query[\"d\"]); const out = execSync(`ls ${d}`); if (/^a$/.test(d)) res.send(out); });",
+            "app.get(\"/x\", (req, res) => { const d = String(req.query[\"d\"]); if (req.query[\"dry\"]) { if (/^a$/.test(d)) res.send(d); return; } res.send(execSync(`ls ${d}`)); });",
+            "app.get(\"/x\", (req, res) => { let d = \"a\"; if (!/^a$/.test(d)) return; d = String(req.query[\"d\"]); res.send(execSync(`ls ${d}`)); });",
+        ],
+        &["SEC001"],
+    );
+}
+
+#[test]
+fn a_shell_without_input_and_input_without_a_shell_are_fine() {
+    check_all(
+        "security-shell-fine",
+        IMPORTS,
+        &[
+            "server.tool(\"x\", { h: z.string() }, async ({ h }) => say(execFileSync(\"ping\", [\"--\", h])));",
+            "server.tool(\"x\", { h: z.number() }, async ({ h }) => say(execSync(`ping ${h}`)));",
+            "server.tool(\"x\", { h: z.enum([\"a\", \"b\"]) }, async ({ h }) => say(execSync(`ping ${h}`)));",
+            "server.tool(\"x\", { h: z.string().regex(/^\\w+$/) }, async ({ h }) => say(execSync(`ping ${h}`)));",
+            "server.tool(\"x\", { h: z.string().refine((h) => h === \"a\") }, async ({ h }) => say(execSync(`ping ${h}`)));",
+            "server.tool(\"x\", { h: z.string() }, async () => say(execSync(\"ping host\")));",
+            "app.get(\"/x\", (req, res) => { res.send(execSync(`sleep ${Number(req.query[\"d\"])}`)); });",
+            "app.get(\"/x\", (req, res) => { res.send(execSync(req.query[\"all\"] ? \"ls -a\" : \"ls\")); });",
+            "const known = new Set([\"a\"]);\napp.get(\"/x\", (req, res) => { const d = String(req.query[\"d\"]); if (!known.has(d)) return; res.send(execSync(`ls ${d}`)); });",
+            "const check = (d: string): void => { if (d !== \"a\") throw new Error(\"no\"); };\napp.get(\"/x\", (req, res) => { const d = String(req.query[\"d\"]); check(d); res.send(execSync(`ls ${d}`)); });",
+            "app.get(\"/x\", (req, res) => { const d = req.query[\"d\"]; if (typeof d !== \"number\") return; res.send(execSync(`ls ${d}`)); });",
+            "app.get(\"/x\", (req, res) => { res.send(spawnSync(\"ls\", [String(req.query[\"d\"])], { shell: false }).stdout); });",
+            // The input is an argument of a script that is fixed.
+            "app.get(\"/x\", (req, res) => { res.send(execFileSync(\"sh\", [\"-c\", \"ls \\\"$1\\\"\", \"sh\", String(req.query[\"d\"])])); });",
+            // Only the name is the same.
+            "const own = { execSync: (text: string) => text };\napp.get(\"/x\", (req, res) => { res.send(own.execSync(`ls ${req.query[\"d\"]}`)); });",
+            "app.get(\"/x\", (req, res) => { const execSync = (text: string) => text; res.send(execSync(`ls ${req.query[\"d\"]}`)); });",
+            // A parameter that nobody is seen to fill, whatever its type is called.
+            "export const list = (directory: string) => execSync(`ls ${directory}`);",
+            "export const handle = (req: express.Request) => execSync(`ls ${req.query[\"d\"]}`);",
+            // What runs first can check anything.
+            "app.use((req, res, next) => { if (/^a$/.test(String(req.query[\"d\"]))) next(); else res.send(\"no\"); });\napp.get(\"/x\", (req, res) => { res.send(execSync(`ls ${req.query[\"d\"]}`)); });",
+        ],
+        &[],
+    );
+}
+
+/// A function that is handed on runs at some time. Which value it sees then is not known if there is another one.
+#[test]
+fn a_value_that_changes_after_the_function_is_not_known() {
+    let handler = |body: &str| format!("app.get(\"/x\", (req, res) => {{ {body} res.send(1); }});");
+    let later = "declare function later(run: () => unknown): void;\n";
+    let found = [
+        handler("let c = String(req.query[\"d\"]); later(() => execSync(c));"),
+        // These run before the next line does.
+        handler("let c = String(req.query[\"d\"]); (() => execSync(c))(); c = \"ls\"; console.log(c);"),
+        handler("let c = String(req.query[\"d\"]); [1].forEach(() => { execSync(c); }); c = \"ls\"; console.log(c);"),
+    ];
+    let fine = [
+        handler("let c = String(req.query[\"d\"]); later(() => execSync(c)); c = \"ls\"; console.log(c);"),
+        handler("let c = \"ls\"; later(() => execSync(c)); c = String(req.query[\"d\"]); console.log(c);"),
+        handler("let c = \"ls\"; [1].forEach(() => { execSync(c); }); c = String(req.query[\"d\"]); console.log(c);"),
+        handler("const l = [\"ls\"]; later(() => execSync(l.join())); l.push(String(req.query[\"d\"]));"),
+    ];
+    let head = format!("{IMPORTS}{later}");
+    check_all("security-later", &head, &found.each_ref().map(String::as_str), &["SEC001"]);
+    check_all("security-later-fine", &head, &fine.each_ref().map(String::as_str), &[]);
+}
+
+/// What stands before one handler says nothing about another.
+#[test]
+fn only_what_runs_first_can_check() {
+    let check = "const check: express.Handler = (req, res, next) => { if (/^a$/.test(String(req.query[\"d\"]))) next(); else res.send(\"no\"); };\n";
+    let use_it = "app.get(\"/x\", (req, res) => { res.send(execSync(`ls ${req.query[\"d\"]}`)); });\n";
+    check_all(
+        "security-middleware",
+        IMPORTS,
+        &[
+            &format!("{check}{use_it}app.use(check);"),
+            &format!("{check}app.get(\"/y\", check, (_, res) => {{ res.send(1); }});\n{use_it}"),
+            &format!("{check}const other = express.Router();\nother.use(check);\n{use_it}"),
+            &format!("app.use((req, res, next) => {{ console.log(req.headers[\"host\"]); next(); }});\n{use_it}"),
+        ],
+        &["SEC001"],
+    );
+}
+
+/// Pipes and guards apply to a whole project, so each case is one.
+#[test]
+fn a_nest_route_passes_what_it_gets_unless_something_checks_it() {
+    let head = "import { Controller, Get, ParseIntPipe, Query, UseGuards } from \"@nestjs/common\";\n\
+                import { execSync } from \"node:child_process\";\nexport const all = [ParseIntPipe, UseGuards];\n";
+    let class = |name: &str, decorators: &str, parameter: &str| {
+        format!(
+            "{head}@Controller()\nexport class {name} {{ {decorators} @Get() list({parameter}) {{ return execSync(`ls ${{d}}`); }} }}"
+        )
+    };
+    let service = |inject: &str, name: &str| {
+        format!(
+            "{head}import {{ Inject, Injectable }} from \"@nestjs/common\";\nexport const more = Inject;\n\
+             @Injectable()\nexport class Service {{ run(d: string) {{ return execSync(`ls ${{d}}`); }} }}\n\
+             @Controller()\nexport class Main {{ constructor({inject}private readonly service: {name}) {{}}\n\
+             @Get() list(@Query(\"d\") d: string) {{ return this.service.run(d); }} }}"
+        )
+    };
+    for (index, (code, expected)) in [
+        (class("A", "", "@Query(\"d\") d: string"), &["SEC001"][..]),
+        (class("B", "", "@Query(\"d\") d: number"), &["SEC001"]),
+        (class("C", "", "@Query(\"d\", ParseIntPipe) d: number"), &[]),
+        (class("D", "@UseGuards({})", "@Query(\"d\") d: string"), &[]),
+        (class("E", "", "d: string"), &[]),
+        (service("", "Service"), &["SEC001"]),
+        (service("@Inject(Service) ", "Service"), &["SEC001"]),
+        (service("@Inject(\"other\") ", "Service"), &[]),
+    ]
+    .iter()
+    .enumerate()
+    {
+        check_all(&format!("security-nest-{index}"), "", &[code], expected);
+    }
+}
+
+#[test]
+fn a_connection_that_accepts_any_certificate_is_reported() {
+    check_all(
+        "security-tls",
+        CONNECTIONS,
+        &[
+            "https.request({ host: \"a\", rejectUnauthorized: false }).end();",
+            "get(\"https://a\", { rejectUnauthorized: false });",
+            "export const agent = new Agent({ keepAlive: true, rejectUnauthorized: false });",
+            "export const agent = new undici.Agent({ connect: { rejectUnauthorized: false } });",
+            "export const pool = new Pool({ host: \"a\", ssl: { rejectUnauthorized: false } });",
+            "const base = { rejectUnauthorized: false };\nhttps.get({ host: \"a\", ...base });",
+            "const options: https.RequestOptions = { host: \"a\" };\noptions.rejectUnauthorized = false;\nhttps.get(options);",
+            "https.get({ host: \"a\", ...(process.env[\"LOCAL\"] ? { rejectUnauthorized: false } : {}) });",
+            "const connect = (extra: https.RequestOptions) => https.get({ host: \"a\", ...extra });\nconnect({ rejectUnauthorized: false });",
+            "https.get({ host: \"a\", rejectUnauthorized: false as boolean });",
+            "process.env.NODE_TLS_REJECT_UNAUTHORIZED = \"0\";",
+            "process.env[\"NODE_TLS_REJECT_UNAUTHORIZED\"] = \"0\";",
+        ],
+        &["SEC002"],
+    );
+}
+
+#[test]
+fn a_setting_that_opens_no_connection_is_fine() {
+    check_all(
+        "security-tls-fine",
+        CONNECTIONS,
+        &[
+            "https.get({ host: \"a\", rejectUnauthorized: true });",
+            "https.get({ host: \"a\", ca: \"certificate\" });",
+            // A server asks clients for a certificate, and says here that it is optional.
+            "createServer({ requestCert: true, rejectUnauthorized: false }, (_, res) => { res.end(); });",
+            "export const unused = { rejectUnauthorized: false };",
+            "https.get({ host: \"a\", ...{ rejectUnauthorized: false }, rejectUnauthorized: true });",
+            "const options: https.RequestOptions = { rejectUnauthorized: false };\noptions.rejectUnauthorized = true;\nhttps.get(options);",
+            "const options: https.RequestOptions = { rejectUnauthorized: false };\ndelete options.rejectUnauthorized;\nhttps.get(options);",
+            "const own = { get: (options: object) => options };\nown.get({ rejectUnauthorized: false });",
+            "{ class Agent { constructor(readonly options: object) {} }\nconsole.log(new Agent({ rejectUnauthorized: false })); }",
+            "const open = (o: https.RequestOptions) => { if (o.rejectUnauthorized === false) throw new Error(\"no\"); https.get(o); };\nopen({ rejectUnauthorized: false });",
+            "export const pool = (at: { host: string } | string) => typeof at === \"string\" ? new Pool({ connectionString: at }) : new Pool(at);",
+            "process.env.NODE_TLS_REJECT_UNAUTHORIZED = \"1\";",
+            "process.env.NODE_TLS_REJECT_UNAUTHORIZED = \"0\";\ndelete process.env.NODE_TLS_REJECT_UNAUTHORIZED;",
+            "const process = { env: {} as Record<string, string> };\nprocess.env[\"NODE_TLS_REJECT_UNAUTHORIZED\"] = \"0\";",
+        ],
+        &[],
+    );
+}
+
+const HELPER: &str =
+    "import { execSync } from \"node:child_process\";\nexport const run = (command: string) => execSync(command);\n";
+
+/// A project with one operation in `src/run.ts`, and the tools in `src/index.ts` that reach it.
+fn tools(test: &str, tools: &[(&str, &str)]) -> std::path::PathBuf {
+    let directory = scratch_with_libraries(test, &[("src/run.ts", HELPER)]);
+    write_tools(&directory, tools);
+    directory
+}
+
+fn write_tools(directory: &Path, tools: &[(&str, &str)]) {
+    let mut text =
+        "import { McpServer } from \"@modelcontextprotocol/sdk/server/mcp.js\";\nimport { z } from \"zod\";\n\
+                    import { run } from \"./run.js\";\nconst server = new McpServer({ name: \"s\", version: \"1\" });\n"
+            .to_owned();
+    for (tool, field) in tools {
+        writeln!(
+            text,
+            "server.tool(\"{tool}\", {{ {field}: z.string() }}, async (a) => ({{ content: [{{ type: \"text\", text: run(`ls ${{a.{field}}}`) }}] }}));"
+        )
+        .unwrap();
+    }
+    write(directory, "src/index.ts", &text);
+}
+
+fn accept(directory: &Path, violations: &[&Value]) {
+    let entries: Vec<Value> = violations
+        .iter()
+        .map(|one| {
+            json!({
+                "rule": one["code"], "file": one["location"]["file"], "fingerprint": one["fingerprint"], "count": 1,
+                "reason": "only our own team can call it", "owner": "platform team",
+                "expires": Date::today().plus_days(30).to_string(),
+            })
+        })
+        .collect();
+    write(directory, "strict-exceptions.json", &json!({ "version": 1, "exceptions": entries }).to_string());
+}
+
+/// The line of the operation stays the same in all of these. Who can reach it does not.
+#[test]
+fn an_exception_is_for_one_origin() {
+    let directory = tools("security-origin", &[("list", "path")]);
+    let (code, first) = report(&directory, &["check"]);
+    assert_eq!((code, errors(&first)), (1, vec!["SEC001"]), "{first:#}");
+    let violation = first["diagnostics"][0].clone();
+    assert_eq!(violation["location"]["file"], "src/run.ts");
+    let roles: Vec<&str> =
+        violation["related"].as_array().unwrap().iter().map(|one| one["role"].as_str().unwrap()).collect();
+    assert_eq!(roles, ["comesFromHere", "passesHere"], "{violation:#}");
+    assert!(violation["message"].as_str().unwrap().contains("input `path` of the MCP tool `list`"), "{violation:#}");
+    accept(&directory, &[&violation]);
+    assert_eq!(report(&directory, &["check"]).0, 0);
+
+    // Lines above it, in either file, change nothing.
+    write(&directory, "src/run.ts", &format!("// a comment\n\n{HELPER}"));
+    assert_eq!(report(&directory, &["check"]).0, 0);
+    // Another tool, another field, or a second one that joins.
+    for changed in [&[("show", "path")][..], &[("list", "name")], &[("list", "path"), ("show", "path")]] {
+        write_tools(&directory, changed);
+        let (code, found) = report(&directory, &["build"]);
+        assert_eq!((code, errors(&found)), (1, vec!["EXC003", "SEC001"]), "{changed:?}: {found:#}");
+        assert!(!directory.join("dist").exists());
+    }
+    write_tools(&directory, &[("list", "path")]);
+    assert_eq!(report(&directory, &["check"]).0, 0);
+}
+
+/// The same line twice needs a decision for both.
+#[test]
+fn each_operation_is_counted() {
+    let one = "createServer((req, res) => { execSync(`ls ${req.url}`); res.end(); });\n";
+    let head = "import { execSync } from \"node:child_process\";\nimport { createServer } from \"node:http\";\n";
+    let directory = scratch_with_libraries("security-twice", &[("src/index.ts", &format!("{head}{one}"))]);
+    let (_, first) = report(&directory, &["check"]);
+    assert_eq!(errors(&first), ["SEC001"], "{first:#}");
+    accept(&directory, &[&first["diagnostics"][0]]);
+    assert_eq!(report(&directory, &["check"]).0, 0);
+    write(&directory, "src/index.ts", &format!("{head}{one}{one}"));
+    assert_eq!(errors(&report(&directory, &["check"]).1), ["SEC001"]);
+}
+
+/// A migration baseline records security findings like others, and does not grow with a new origin.
+#[test]
+fn a_baseline_does_not_cover_a_new_origin() {
+    let directory = tools("security-baseline", &[("list", "path")]);
+    let day = Date::today().plus_days(30).to_string();
+    let write_baseline = ["baseline", "--owner", "platform team", "--reason", "adopting the rules", "--expires", &day];
+    assert_eq!(run(&directory, &write_baseline).status.code(), Some(0));
+    let (code, found) = report(&directory, &["check", "--migration"]);
+    assert_eq!((code, &found["strict"]), (0, &json!(false)), "{found:#}");
+    assert_eq!(report(&directory, &["check"]).0, 1, "a baseline is never a strict pass");
+    write_tools(&directory, &[("show", "path")]);
+    let (code, found) = report(&directory, &["check", "--migration"]);
+    assert!(code == 1 && errors(&found).contains(&"SEC001"), "{found:#}");
+}
+
+/// What a branch adds to the exceptions counts for nothing until the approved copy has it.
+#[test]
+fn a_security_exception_needs_approval() {
+    let directory = tools("security-trusted", &[("list", "path")]);
+    let (_, first) = report(&directory, &["check"]);
+    write(&directory, "approved/README", "nothing is approved here\n");
+    accept(&directory, &[&first["diagnostics"][0]]);
+    let (code, found) = report(&directory, &["check", "--trusted", "approved"]);
+    assert!(code == 1, "{found:#}");
+}
+
+#[test]
+fn settings_do_not_switch_the_security_rules_off() {
+    let bad = "process.env.NODE_TLS_REJECT_UNAUTHORIZED = \"0\";\nexport {};\n";
+    for options in
+        ["\"strict\": false", "\"noCheck\": true", "\"skipLibCheck\": true", "\"plugins\": [{ \"name\": \"x\" }]"]
+    {
+        let config = TSCONFIG.replacen("\"target\"", &format!("{options}, \"target\""), 1).replacen(
+            "[]",
+            "[\"node\"], \"lib\": [\"es2022\"]",
+            1,
+        );
+        let directory =
+            scratch_with_libraries("security-settings", &[("tsconfig.json", &config), ("src/index.ts", bad)]);
+        let (code, found) = report(&directory, &["build"]);
+        assert!(code == 1 && errors(&found).contains(&"SEC002"), "{options}: {found:#}");
+        assert!(!directory.join("dist").exists());
+    }
+}
+
+/// Too much to follow is no pass and no finding. Nothing is written, and the file is named.
+#[test]
+fn an_incomplete_check_is_no_verdict() {
+    let sum = vec!["h"; 6000].join(" + ");
+    let many = "  execSync(c);\n".repeat(5000);
+    let writes = (0..200).fold(String::new(), |mut text, index| {
+        writeln!(text, "  c += h + \"{index}\";").unwrap();
+        text
+    });
+    let head = "import { execSync } from \"node:child_process\";\nimport { createServer } from \"node:http\";\n\
+                createServer((req, res) => {\n  const h = String(req.url);\n  let c = \"\";\n";
+    for (name, body) in [("sum", format!("  execSync({sum});\n  c = h;\n")), ("many", format!("{writes}{many}"))] {
+        let text = format!("{head}{body}  res.end(c);\n}});\n");
+        let directory = scratch_with_libraries(&format!("security-budget-{name}"), &[("src/index.ts", &text)]);
+        let before = files(&directory);
+        let (code, found) = report(&directory, &["build"]);
+        assert_eq!((code, &found["status"]), (3, &json!("error")), "{found:#}");
+        assert!(found["error"].as_str().unwrap().contains("`src/index.ts` is too large"), "{found:#}");
+        assert_eq!(files(&directory), before);
+    }
+}
+
+/// The order of threads, files and hashes does not show.
+#[test]
+fn the_same_project_gets_the_same_report() {
+    let directory = tools("security-same", &[("list", "path"), ("show", "path"), ("find", "name"), ("tree", "root")]);
+    for index in 0..12 {
+        write(
+            &directory,
+            &format!("src/more{index}.ts"),
+            &format!(
+                "{IMPORTS}app.get(\"/{index}\", (req, res) => {{ let c = \"\"; if (req.query[\"a\"]) c = String(req.query[\"b\"]); else c = String(req.params[\"d\"]); res.send(execSync(c + req.headers[\"x\"])); }});\n"
+            ),
+        );
+    }
+    let first = run(&directory, &["check", "--format", "json"]);
+    assert_eq!(first.status.code(), Some(1));
+    for _ in 0..5 {
+        assert_eq!(run(&directory, &["check", "--format", "json"]).stdout, first.stdout);
+    }
+}
