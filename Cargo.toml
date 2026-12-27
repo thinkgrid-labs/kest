@@ -57,6 +57,12 @@ dbg_macro = "warn"
 overflow-checks = true
 strip = "symbols"
 
+# In one piece each: a smaller program for a little more build time. Not for `kest` itself, which would lose `strip`.
+[profile.release.package.kest_core]
+codegen-units = 1
+[profile.release.package.kest_backend_tsrs]
+codegen-units = 1
+
 # Dependencies are optimized in dev builds too: an unoptimized type checker makes the fixture tests slow.
 [profile.dev.package."*"]
 opt-level = 1
