@@ -9,7 +9,7 @@ use crate::exceptions::{Acceptances, Ledger};
 use crate::rule::Rule;
 
 /// Version of the rule set, in every machine-readable report. Raise it when a rule or locked flag changes.
-pub const VERSION: &str = "0.8";
+pub const VERSION: &str = "0.9";
 
 /// A compiler flag the policy controls.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -249,6 +249,8 @@ fn diagnose(finding: &Finding) -> Diagnostic {
         FindingKind::MisusedPromise => (Rule::MisusedPromise, None),
         FindingKind::UnguardedPromise => (Rule::UnguardedPromise, None),
         FindingKind::EscapingPromise => (Rule::EscapingPromise, None),
+        FindingKind::ShellInjection => (Rule::ShellInjection, None),
+        FindingKind::UnverifiedTls => (Rule::UnverifiedTls, None),
         FindingKind::WeakenedSetting => (Rule::WeakenedSetting, None),
         FindingKind::IgnoredSetting => (Rule::IgnoredSetting, None),
         FindingKind::UnsupportedProject => (Rule::UnsupportedProject, None),
@@ -256,7 +258,8 @@ fn diagnose(finding: &Finding) -> Diagnostic {
         FindingKind::Compiler(code) => (compiler_rule(code), Some(code)),
     };
     let diagnostic =
-        Diagnostic::new(rule, finding.message.clone(), finding.location.clone(), compiler_code, &finding.context);
+        Diagnostic::new(rule, finding.message.clone(), finding.location.clone(), compiler_code, &finding.context)
+            .caused_by(&finding.origin);
     Diagnostic {
         promises_from: finding.promises_from.clone(),
         unresolved: finding.unresolved,
@@ -384,6 +387,29 @@ mod tests {
             let diagnostics = diagnose_all(&findings);
             assert!(matches!(&diagnostics[..], [only] if only.promises_from == expected), "{diagnostics:?}");
         }
+    }
+
+    #[test]
+    fn one_operation_with_two_causes_is_two_reports() {
+        let place = LineIndex::new("run(x)").location("/a.ts", 0, 6);
+        let seen = |origin: &str| Finding {
+            origin: origin.into(),
+            ..Finding::at(FindingKind::ShellInjection, "m", place.clone(), "line".into())
+        };
+        let count = |findings: &[Finding]| diagnose_all(findings).len();
+        assert_eq!(count(&[seen("one"), seen("one")]), 1);
+        assert_eq!(count(&[seen("one"), seen("two"), seen("one")]), 2);
+    }
+
+    #[test]
+    fn where_input_comes_from_is_kept_before_where_it_passes() {
+        let index = LineIndex::new("abcdefgh");
+        let at = |offset: usize, role| Related { location: index.location("/a.ts", offset, offset), role };
+        let mut related: Vec<Related> = (0..6).map(|offset| at(offset, Role::PassesHere)).collect();
+        related.push(at(7, Role::ComesFromHere));
+        assert_eq!(keep_first(&mut related), 3);
+        assert!(related.is_sorted());
+        assert_eq!(related.last(), Some(&at(7, Role::ComesFromHere)));
     }
 
     #[test]

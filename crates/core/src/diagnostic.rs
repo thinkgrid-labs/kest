@@ -61,6 +61,12 @@ pub enum Role {
     NotCaughtHere,
     /// This `finally` does not wait for the promise.
     NotAwaitedHere,
+    /// The input from outside enters the program.
+    ComesFromHere,
+    /// The input goes through this call.
+    PassesHere,
+    /// The check of the certificate is turned off.
+    TurnedOffHere,
 }
 
 impl Role {
@@ -73,6 +79,9 @@ impl Role {
             Self::OverwrittenHere => "replaced here, and the first promise never gets a handler",
             Self::NotCaughtHere => "does not run if the promise is rejected",
             Self::NotAwaitedHere => "runs without waiting for the promise",
+            Self::ComesFromHere => "the input comes from here",
+            Self::PassesHere => "the input is passed on here",
+            Self::TurnedOffHere => "the check is turned off here",
         }
     }
 }
@@ -108,7 +117,8 @@ pub struct Diagnostic {
     /// The TypeScript code (`TS2322`) when the compiler reported it.
     pub compiler_code: Option<String>,
     /// Identifies the violation within its file for exceptions and baselines: it depends on the rule, the compiler
-    /// code and the text of the line, not on the line number.
+    /// code and the text of the line, not on the line number. For a security rule it also depends on what makes the
+    /// operation unsafe: with another input it is another violation.
     pub fingerprint: String,
     /// For a promise nobody waits for: the functions of installed packages that return the promises, as the exceptions
     /// file names them. Empty if even one promise comes from anywhere else.
@@ -116,7 +126,7 @@ pub struct Diagnostic {
     /// Whether this is about a type that the compiler could not resolve. If compiler errors stand as well, it probably
     /// goes away with them.
     pub unresolved: bool,
-    /// Further places that explain the violation, by position. Not part of the fingerprint: moving or changing one of
+    /// Further places that explain the violation, by position. The places are not part of the fingerprint: moving one of
     /// them does not make this another violation.
     pub related: Vec<Related>,
     /// How many further places were left out.
@@ -154,6 +164,16 @@ impl Diagnostic {
         }
     }
 
+    /// The same diagnostic for one particular cause, given as a digest. Nothing changes if it is empty.
+    #[must_use]
+    pub fn caused_by(mut self, origin: &str) -> Self {
+        if !origin.is_empty() {
+            self.fingerprint = sha256_list([self.fingerprint.as_str(), origin]);
+            self.fingerprint.truncate(FINGERPRINT_LENGTH);
+        }
+        self
+    }
+
     /// The same diagnostic as a warning, for a fact that matters but does not decide the verdict in this run.
     #[must_use]
     pub fn as_warning(mut self) -> Self {
@@ -167,9 +187,10 @@ impl Diagnostic {
         Rule::from_code(self.code).map_or(Acceptance::Never, Rule::acceptance)
     }
 
-    /// Order of the report: by file and position, project-wide problems first.
-    pub(crate) fn sort_key(&self) -> (Option<&Location>, &'static str, &str) {
-        (self.location.as_ref(), self.code, &self.message)
+    /// Order of the report: by file and position, project-wide problems first. Two that share it are one violation, so
+    /// the fingerprint belongs to it: one operation can be unsafe for two reasons.
+    pub(crate) fn sort_key(&self) -> (Option<&Location>, &'static str, &str, &str) {
+        (self.location.as_ref(), self.code, &self.message, &self.fingerprint)
     }
 }
 
@@ -292,6 +313,18 @@ mod tests {
     fn the_next_code_line_skips_blanks_and_comments() {
         assert_eq!(LineIndex::new("// a\n\n  // b\ncode\n").next_code_line(2), 4);
         assert_eq!(LineIndex::new("// a").next_code_line(2), 2);
+    }
+
+    #[test]
+    fn another_cause_is_another_violation() {
+        let caused = |origin: &str| {
+            Diagnostic::new(Rule::ShellInjection, "m".into(), None, None, "line").caused_by(origin).fingerprint
+        };
+        let plain = Diagnostic::new(Rule::ShellInjection, "m".into(), None, None, "line").fingerprint;
+        assert_eq!(caused(""), plain);
+        assert_eq!(caused("one"), caused("one"));
+        assert_eq!(caused("one").len(), plain.len());
+        assert!(caused("one") != plain && caused("one") != caused("two"));
     }
 
     #[test]

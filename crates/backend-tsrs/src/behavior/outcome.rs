@@ -12,7 +12,7 @@ use tsrs_core::P;
 use tsrs_lint::rule::RuleContext;
 use tsrs_lint::utils;
 
-use crate::promises::{package_directory, symbol_of};
+use crate::promises::{is_from_platform, symbol_of};
 
 /// How many functions of the project are looked into, one through another.
 const STEPS: u8 = 4;
@@ -45,12 +45,12 @@ pub(super) struct Outcomes<'a, 'c> {
 }
 
 /// `value` without parentheses and type assertions.
-pub(super) fn bare(value: P<Node>) -> P<Node> {
+pub(crate) fn bare(value: P<Node>) -> P<Node> {
     tsrs_ast::skip_outer_expressions(value, OuterExpressionKinds::Parentheses | OuterExpressionKinds::Assertions)
 }
 
 /// Visits everything below `node`, except where `visitor` returns false.
-pub(super) fn below(node: P<Node>, visitor: &mut dyn FnMut(P<Node>) -> bool) {
+pub(crate) fn below(node: P<Node>, visitor: &mut dyn FnMut(P<Node>) -> bool) {
     node.for_each_child(&mut |child| {
         if visitor(child) {
             below(child, visitor);
@@ -152,14 +152,7 @@ impl<'a, 'c> Outcomes<'a, 'c> {
 
     /// Whether `symbol` belongs to the language, the browser or Node.js.
     fn is_from_platform(&self, symbol: P<Symbol>) -> bool {
-        let declarations = symbol.declarations();
-        !declarations.is_empty()
-            && declarations.iter().all(|&declaration| {
-                tsrs_ast::get_source_file_of_node(declaration).is_some_and(|file| {
-                    self.context.program.is_source_file_default_library(file.path())
-                        || package_directory(file.file_name()).is_some_and(|(_, name)| name == "@types/node")
-                })
-            })
+        is_from_platform(symbol, self.context.program)
     }
 
     /// Whether `value` is the global called `name`.

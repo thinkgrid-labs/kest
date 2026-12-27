@@ -10,6 +10,7 @@ mod files;
 mod gaps;
 mod options;
 mod promises;
+mod security;
 mod session;
 
 use kest_core::policy::LockedFlag;

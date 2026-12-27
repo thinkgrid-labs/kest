@@ -3,7 +3,9 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use kest_core::{ExpectedError, Finding, FindingKind, LibraryFunction, LineIndex, Location, Related, Role};
+use kest_core::{
+    ExpectedError, Finding, FindingKind, LibraryFunction, LineIndex, Location, Related, Role, sha256_list,
+};
 use tsrs_ast::{CommentDirectiveKind, Kind, Node, SourceFile};
 use tsrs_checker::Checker;
 use tsrs_compiler::Program;
@@ -18,6 +20,7 @@ use tsrs_lint::utils::get_function_head_loc;
 use crate::behavior::{self, Span, Walked};
 use crate::gaps;
 use crate::promises::Packages;
+use crate::security::{self, Danger, Project};
 
 /// The type-aware rules reused from tsrs, with options no project configuration can reach. `void promise` still
 /// leaves a rejection unhandled, so it does not count as handling one.
@@ -113,6 +116,8 @@ pub(crate) struct Examined {
     pub(crate) findings: Vec<Finding>,
     /// The functions whose analysis ran out of its budget, each with its place.
     pub(crate) unfinished: Vec<String>,
+    /// The files for which the security rules ran out of theirs.
+    pub(crate) unsure: Vec<String>,
 }
 
 /// One file being examined.
@@ -120,11 +125,26 @@ pub(crate) struct FileFacts<'a> {
     file: P<SourceFile>,
     name: String,
     lines: LineIndex<'a>,
+    working_directory: String,
+}
+
+/// The part of `node` to mark. A call or an object with everything in it is too much, so its first words stand for it.
+fn head(node: P<Node>, file: P<SourceFile>) -> Span {
+    let whole = trim_node_range(file, node);
+    let is_call = matches!(node.kind(), Kind::CallExpression | Kind::NewExpression);
+    let callee = if is_call { node.expression() } else { None };
+    let end = callee.map_or(whole, |callee| trim_node_range(file, callee)).end;
+    Span { start: whole.pos, end }
 }
 
 impl FileFacts<'_> {
     pub(crate) fn new(file: P<SourceFile>, working_directory: &str) -> Self {
-        Self { file, name: display_path(file.file_name(), working_directory), lines: LineIndex::new(file.text()) }
+        Self {
+            file,
+            name: display_path(file.file_name(), working_directory),
+            lines: LineIndex::new(file.text()),
+            working_directory: working_directory.to_owned(),
+        }
     }
 
     fn at(&self, start: Option<u32>, end: Option<u32>) -> Option<Location> {
@@ -209,6 +229,7 @@ impl FileFacts<'_> {
         program: &'static Program,
         checker: &mut Checker,
         configured: &[ConfiguredRule],
+        project: &Project,
     ) -> Result<Examined, String> {
         let mut reported = Vec::new();
         let mut packages = Packages::default();
@@ -253,27 +274,16 @@ impl FileFacts<'_> {
                 }
             });
         }
-        let mut origins = origins.into_iter().peekable();
-        let mut findings = Vec::new();
-        for (index, diagnostic) in reported.into_iter().enumerate() {
-            // `x as any` is reported where `any` is written, and the result is followed as an `any` value.
-            if diagnostic.message.id == "unsafeToAnyTypeAssertion" {
-                continue;
-            }
-            let name = diagnostic.rule.as_deref().unwrap_or_default();
-            let kind = rule_kind(name).ok_or_else(|| format!("finding from an unknown rule `{name}`"))?;
-            if kind == FindingKind::EscapingPromise {
-                continue;
-            }
-            let location = diagnostic.range.as_ref().and_then(|range| self.at(Some(range.pos), Some(range.end)));
-            let finding = self.finding(kind, first_sentence(&diagnostic.message.description), location);
-            let promises_from = origins.next_if(|&(at, _)| at == index).map_or_else(Vec::new, |(_, from)| from);
-            findings.push(Finding { promises_from, ..finding });
-        }
+        let mut findings = self.converted(reported, origins)?;
         findings.extend(escapes);
         let mut stored = Vec::new();
         let (mut callbacks, mut chains, mut calls) = (Vec::new(), Vec::new(), Vec::new());
+        let names = project.names(self.file);
+        let mut operations = Vec::new();
         visit(self.file.as_node(), &mut |node| {
+            if names.may_be_operation(node) {
+                operations.push(node);
+            }
             if behavior::is_candidate(node) {
                 stored.push(node);
             }
@@ -306,10 +316,42 @@ impl FileFacts<'_> {
         let mut unfinished = self.losses(FindingKind::UnguardedPromise, walked, &mut findings);
         let walked = behavior::examine_discarded(&chains, &calls, &mut packages, &mut context);
         unfinished.extend(self.losses(FindingKind::UnhandledPromise, walked, &mut findings));
+        let secured = security::examine(&operations, project, &mut packages, &mut context);
+        findings.extend(secured.dangers.into_iter().map(|danger| self.danger(danger)));
+        let unsure = (!secured.is_done)
+            .then(|| format!("`{}` is too large or too deeply nested to follow the values in it", self.name));
         for finding in &mut findings {
             finding.unresolved = is_about_unresolved(&finding.message);
         }
-        Ok(Examined { findings, unfinished })
+        let unsure =
+            unsure.map(|name| format!("`{name}` is too large or too deeply nested to follow the values in it"));
+        Ok(Examined { findings, unfinished, unsure: unsure.into_iter().collect() })
+    }
+
+    /// The reports of the reused rules as findings. `origins` has the library functions by the position of a report.
+    fn converted(
+        &self,
+        reported: Vec<Diagnostic>,
+        origins: Vec<(usize, Vec<LibraryFunction>)>,
+    ) -> Result<Vec<Finding>, String> {
+        let mut origins = origins.into_iter().peekable();
+        let mut findings = Vec::new();
+        for (index, diagnostic) in reported.into_iter().enumerate() {
+            // `x as any` is reported where `any` is written, and the result is followed as an `any` value.
+            if diagnostic.message.id == "unsafeToAnyTypeAssertion" {
+                continue;
+            }
+            let name = diagnostic.rule.as_deref().unwrap_or_default();
+            let kind = rule_kind(name).ok_or_else(|| format!("finding from an unknown rule `{name}`"))?;
+            if kind == FindingKind::EscapingPromise {
+                continue;
+            }
+            let location = diagnostic.range.as_ref().and_then(|range| self.at(Some(range.pos), Some(range.end)));
+            let finding = self.finding(kind, first_sentence(&diagnostic.message.description), location);
+            let promises_from = origins.next_if(|&(at, _)| at == index).map_or_else(Vec::new, |(_, from)| from);
+            findings.push(Finding { promises_from, ..finding });
+        }
+        Ok(findings)
     }
 
     /// Findings for callbacks that the reused rule passes over.
@@ -363,6 +405,40 @@ impl FileFacts<'_> {
         let related = related.into_iter().filter_map(|(role, place)| self.related(role, place)).collect();
         let location = self.at(Some(range.pos), Some(range.end));
         Some(self.finding(FindingKind::EscapingPromise, message, location).with_related(related))
+    }
+
+    /// The finding for an unsafe operation.
+    fn danger(&self, danger: Danger) -> Finding {
+        let mut others: BTreeMap<String, FileFacts<'static>> = BTreeMap::new();
+        // Where something is, the digest of its line, and its file if that is another one.
+        let mut place = |node: P<Node>| {
+            let file = tsrs_ast::get_source_file_of_node(node).filter(|&file| file != self.file);
+            let range = head(node, file.unwrap_or(self.file));
+            let find = |facts: &FileFacts<'_>| {
+                let location = facts.at(Some(range.start), Some(range.end))?;
+                let line = facts.lines.context(location.start.offset);
+                Some((location, line))
+            };
+            let Some(file) = file else { return (find(self), String::new()) };
+            let facts = others
+                .entry(file.file_name().to_owned())
+                .or_insert_with(|| FileFacts::new(file, &self.working_directory));
+            (find(facts), facts.name.clone())
+        };
+        // The same cause in the same words, wherever it moves within its file.
+        let mut causes: Vec<String> = Vec::new();
+        for cause in &danger.causes {
+            let (found, file) = place(cause.place);
+            let line = found.map_or_else(String::new, |(_, line)| line);
+            causes.push(sha256_list([cause.what.as_str(), &file, &line]));
+        }
+        causes.sort();
+        let related =
+            danger.related.iter().filter_map(|&(role, node)| Some(Related { location: place(node).0?.0, role }));
+        let related = related.collect();
+        let location = place(danger.place).0.map(|(location, _)| location);
+        let finding = self.finding(danger.kind, danger.message, location).with_related(related);
+        Finding { origin: sha256_list(causes.iter().map(String::as_str)), ..finding }
     }
 
     /// A further place of a finding, without the space before it.

@@ -25,7 +25,8 @@ use tsrs_lint::rule::{RuleContext, trim_node_range};
 use crate::promises::{Packages, symbol_of};
 pub(crate) use discarded::{discarded_chain, examine_discarded, passes_result};
 use flow::{Started, Walk};
-use outcome::{Fate, Outcomes, bare};
+use outcome::{Fate, Outcomes};
+pub(crate) use outcome::{bare, below};
 
 /// How many steps the walk through one function can take: about 4,500 times what the largest function seen in 17
 /// projects needs.

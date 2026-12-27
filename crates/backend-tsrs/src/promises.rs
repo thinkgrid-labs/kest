@@ -288,6 +288,11 @@ impl Packages {
     fn package(&mut self, declaration: P<Node>, program: &'static Program) -> Option<Package> {
         let file = tsrs_ast::get_source_file_of_node(declaration).filter(|&file| is_installed(program, file))?;
         let (directory, name) = package_directory(file.file_name())?;
+        self.package_at(directory, name, program)
+    }
+
+    /// The package called `name` in `directory`.
+    fn package_at(&mut self, directory: &str, name: &str, program: &'static Program) -> Option<Package> {
         if let Some(known) = self.0.get(directory) {
             return known.clone();
         }
@@ -295,6 +300,23 @@ impl Packages {
         let package = manifest.and_then(|manifest| read_manifest(&manifest)).filter(|package| package.name == name);
         self.0.insert(directory.to_owned(), package.clone());
         package
+    }
+
+    /// The name and the major version of the package that runs where `file` is used. For a file of `@types`, that is the
+    /// package it describes.
+    pub(crate) fn library(&mut self, file: &'static str, program: &'static Program) -> Option<(&'static str, u32)> {
+        let (directory, name) = package_directory(file)?;
+        let major = |package: &Package| package.version.split('.').next()?.parse().ok();
+        let described = name.strip_prefix("@types/");
+        if let Some(described) = described
+            && let Some(folder) = directory.strip_suffix(name)
+            && let Some(package) = self.package_at(&format!("{folder}{described}"), described, program)
+        {
+            return Some((described, major(&package)?));
+        }
+        // Types have the major version of what they describe.
+        let package = self.package_at(directory, name, program)?;
+        Some((described.unwrap_or(name), major(&package)?))
     }
 }
 
@@ -479,6 +501,18 @@ pub(crate) fn symbol_of(value: P<Node>, context: &mut RuleContext<'_>) -> Option
         symbol = context.checker.get_aliased_symbol(symbol);
     }
     Some(symbol)
+}
+
+/// Whether `symbol` belongs to the language, the browser or Node.js.
+pub(crate) fn is_from_platform(symbol: P<Symbol>, program: &'static Program) -> bool {
+    let declarations = symbol.declarations();
+    !declarations.is_empty()
+        && declarations.iter().all(|&declaration| {
+            tsrs_ast::get_source_file_of_node(declaration).is_some_and(|file| {
+                program.is_source_file_default_library(file.path())
+                    || package_directory(file.file_name()).is_some_and(|(_, name)| name == "@types/node")
+            })
+        })
 }
 
 /// The name of `declaration`, behind the names of the declarations around it: `Client.refetch` for a method. None if
