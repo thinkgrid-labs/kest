@@ -72,6 +72,10 @@ fn input_that_reaches_a_shell_is_reported() {
             "app.get(\"/x\", (req, res) => { const parts = [\"ls\"]; parts.push(String(req.query[\"d\"])); res.send(execSync(parts.join(\" \"))); });",
             // Nothing that is only said makes a value safe.
             "app.get(\"/x\", (req, res) => { const d = req.query[\"d\"] as \"a\" | \"b\"; res.send(execSync(`ls ${d}`)); });",
+            "import { execSync as harmless } from \"node:child_process\";\napp.get(\"/x\", (req, res) => { res.send(harmless(`ls ${req.query[\"d\"]}`)); });",
+            "import * as tools from \"child_process\";\nconst { execSync: start } = tools;\napp.get(\"/x\", (req, res) => { res.send(start(`ls ${req.query[\"d\"]}`)); });",
+            "app.get(\"/x\", (req, res) => { const d: any = req.query[\"d\"]; res.send(execSync(`ls ${d}`)); });",
+            "app.get(\"/x\", (req: any, res: any) => { res.send(execSync(`ls ${req.query.d}`)); });",
             "const sanitize = (text: string): string => text.trim();\napp.get(\"/x\", (req, res) => { res.send(execSync(`ls ${sanitize(String(req.query[\"d\"]))}`)); });",
             "app.get(\"/x\", (req, res) => { /* kest-ignore: checked above */ res.send(execSync(`ls ${req.query[\"d\"]}`)); });",
             // A check of something else, after the use, on another way, or of a value that is replaced.
