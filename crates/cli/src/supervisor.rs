@@ -42,6 +42,10 @@ impl Workers {
     }
 
     fn take(&mut self) -> Result<Worker, BackendError> {
+        // A run goes on after a project that failed, and must not start a compiler for each of the others in vain.
+        if self.deadline.is_some_and(|deadline| deadline <= Instant::now()) {
+            return Err(too_late(self.limits));
+        }
         if let Some(worker) = self.idle.take() {
             return Ok(worker);
         }
@@ -78,6 +82,13 @@ impl Engine for Workers {
             Response::Described(_) => Err(confused()),
         }
     }
+}
+
+fn too_late(limits: Limits) -> BackendError {
+    BackendError::LimitExceeded(format!(
+        "not finished after {} s; raise the limit with `--timeout <seconds>` if the project needs longer",
+        limits.timeout.as_secs()
+    ))
 }
 
 fn confused() -> BackendError {
@@ -124,10 +135,7 @@ impl Worker {
         match self.responses.recv_timeout(left) {
             Ok(Ok(answer)) if sent.is_ok() && answer.ends_with('\n') => serde_json::from_str(&answer)
                 .map_err(|error| BackendError::Failed(format!("a worker process gave an invalid answer: {error}"))),
-            Err(RecvTimeoutError::Timeout) => Err(BackendError::LimitExceeded(format!(
-                "not finished after {} s; raise the limit with `--timeout <seconds>` if the project needs longer",
-                limits.timeout.as_secs()
-            ))),
+            Err(RecvTimeoutError::Timeout) => Err(too_late(limits)),
             _ => Err(self.how_it_ended(limits)),
         }
     }

@@ -40,6 +40,18 @@ fn valid_projects_build() {
     }
 }
 
+/// Fixtures whose errors keep other checks from running. They have violations and no verdict.
+const INCOMPLETE: [&str; 8] = [
+    "invalid/content-mapper",
+    "invalid/no-inputs",
+    "invalid/no-lib",
+    "invalid/reference-blocked",
+    "invalid/reference-cycle",
+    "invalid/reference-missing",
+    "invalid/reference-not-composite",
+    "invalid/syntax-error",
+];
+
 #[test]
 fn invalid_projects_fail_and_write_nothing() {
     for fixture in names("invalid") {
@@ -47,8 +59,10 @@ fn invalid_projects_fail_and_write_nothing() {
         let before = files(&directory);
         let output = run(&directory, &["build", "--format=json"]);
         let report = json(&output);
-        assert_eq!(output.status.code(), Some(1), "{fixture}: {report:#}");
-        assert_eq!(report["status"], "failed");
+        let (code, status) = if INCOMPLETE.contains(&fixture.as_str()) { (3, "error") } else { (1, "failed") };
+        assert_eq!(output.status.code(), Some(code), "{fixture}: {report:#}");
+        assert_eq!(report["status"], status);
+        assert_eq!(report["incomplete"].as_array().unwrap().is_empty(), code == 1, "{fixture}: {report:#}");
         assert_eq!(report["output"]["written"].as_array().unwrap().len(), 0);
         assert!(report["summary"]["errors"].as_u64().unwrap() > 0);
         assert_expected(&fixture, &report);
@@ -134,7 +148,7 @@ fn an_unreadable_directory_fails_the_build() {
     }
     let output = run(&directory, &["build", "--format", "json"]);
     fs::set_permissions(&secret, fs::Permissions::from_mode(0o755)).unwrap();
-    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.status.code(), Some(3));
     assert_eq!(outline(&json(&output)), "error CFG002 - -\nwarning COV001 - -\n");
 }
 
@@ -155,7 +169,7 @@ fn an_unreadable_source_file_fails_the_build() {
         }
         let output = run(&directory, &["build", "--format", "json"]);
         fs::set_permissions(&secret, fs::Permissions::from_mode(0o644)).unwrap();
-        assert_eq!(output.status.code(), Some(1));
+        assert_eq!(output.status.code(), Some(3));
         assert!(outline(&json(&output)).contains("CFG002"), "{output:?}");
         assert!(!directory.join("dist").exists());
     }

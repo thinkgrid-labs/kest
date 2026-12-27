@@ -2,10 +2,13 @@
 
 use std::collections::BTreeSet;
 
-use crate::backend::{Analysis, BackendError, BackendIdentity, Check, Coverage, Finding, FindingKind, keep_first};
+use crate::backend::{
+    Analysis, BackendIdentity, Cause, Check, Coverage, Finding, FindingKind, Gap, MAX_FINDINGS, keep_first,
+};
 use crate::diagnostic::{Diagnostic, Severity};
 use crate::digest::sha256_list;
 use crate::exceptions::{Acceptances, Ledger};
+use crate::report::Incomplete;
 use crate::rule::Rule;
 
 /// Version of the rule set, in every machine-readable report. Raise it when a rule or locked flag changes.
@@ -101,26 +104,29 @@ pub struct CommitApproval(());
 pub enum Verdict {
     /// Every mandatory check ran and no error stands.
     Passed(EmitApproval),
-    /// At least one error stands.
+    /// Every mandatory check ran and at least one error stands.
     Failed,
+    /// A mandatory check did not finish, or findings were dropped. What was found stands, and more can exist.
+    Incomplete,
 }
 
 /// Applies the policy to what a backend found in one project.
 ///
-/// # Errors
-/// When no error stands but a mandatory check did not finish or findings were dropped: silence is not success.
-pub fn evaluate(analysis: &Analysis, ledger: &Ledger) -> Result<Verdict, BackendError> {
-    let (standing, _) = ledger.apply(diagnose_all(&analysis.findings));
-    if has_errors(&standing) {
-        return Ok(Verdict::Failed);
+/// A missing check comes before any error: a project that was checked in part has no verdict.
+#[must_use]
+pub fn evaluate(analysis: &Analysis, ledger: &Ledger) -> Verdict {
+    if !gaps(&analysis.coverage).is_empty() {
+        return Verdict::Incomplete;
     }
-    require_complete(&analysis.coverage)?;
-    Ok(Verdict::Passed(EmitApproval(())))
+    let (standing, _) = ledger.apply(diagnose_all(&analysis.findings));
+    if has_errors(&standing) { Verdict::Failed } else { Verdict::Passed(EmitApproval(())) }
 }
 
 /// The result of one project, as the final decision needs it.
 #[derive(Clone, Debug)]
 pub struct ProjectResult {
+    /// Its config file, as reported.
+    pub config: String,
     /// What was found.
     pub analysis: Analysis,
     /// Whether the project passed on its own.
@@ -134,75 +140,82 @@ pub struct Conclusion {
     pub diagnostics: Vec<Diagnostic>,
     /// Every exception and baseline entry, with what it accepted.
     pub accepted: Acceptances,
-    /// Whether every check ran on every project and nothing found was dropped. If not, more violations can exist.
-    pub complete: bool,
-    /// Present only when everything passed.
+    /// What is missing from the analysis. If there is anything, more violations can exist and there is no verdict.
+    pub incomplete: Vec<Incomplete>,
+    /// Present only when nothing is missing and no error stands.
     pub approval: Option<CommitApproval>,
 }
 
 /// Applies the policy to all projects of a run together.
 ///
 /// Exceptions are counted over the whole run, so a file that two projects share uses its entry once. `extra` holds
-/// problems found outside the compiler. `complete` tells whether every project was analyzed; entries are only called
-/// unused if so.
-///
-/// # Errors
-/// As [`evaluate`], when no source file was analyzed in any project, or when a project's own verdict contradicts the
-/// whole.
+/// problems found outside the compiler, and `missing` what could not be analyzed at all. Entries are only called unused
+/// if nothing is missing.
+#[must_use]
 pub fn conclude(
     projects: &[ProjectResult],
     extra: Vec<Diagnostic>,
     ledger: &Ledger,
-    complete: bool,
-) -> Result<Conclusion, BackendError> {
+    missing: Vec<Incomplete>,
+) -> Conclusion {
     let findings: BTreeSet<&Finding> = projects.iter().flat_map(|project| &project.analysis.findings).collect();
     let mut diagnostics = diagnose_all(findings);
     diagnostics.extend(extra);
     let (mut standing, accepted) = ledger.apply(diagnostics);
-    let checked = |project: &ProjectResult| missing_checks(&project.analysis.coverage).is_empty();
-    let truncated = projects.iter().any(|project| project.analysis.coverage.truncated);
-    let all_checked = complete && !truncated && projects.iter().all(checked);
-    if all_checked {
+    let mut incomplete = missing;
+    incomplete.extend(incomplete_projects(projects));
+    // The cause before what follows from it.
+    incomplete.sort_by_key(|one| one.gap.cause == Cause::Blocked);
+    // One project of several can have nothing but a `package.json`. The number of files of each is in the report.
+    if incomplete.is_empty() && projects.iter().all(|project| project.analysis.coverage.project_files.is_empty()) {
+        let cause = if has_errors(&standing) { Cause::Errors } else { Cause::Failed };
+        let gap = Gap::new(Check::ALL, cause, "there are no source files to verify");
+        incomplete.push(Incomplete { project: None, gap });
+    }
+    if incomplete.is_empty() {
         standing.extend(accepted.unused());
     }
     standing.sort_by(|a, b| a.sort_key().cmp(&b.sort_key()));
     standing.dedup();
-    if has_errors(&standing) {
-        return Ok(Conclusion { diagnostics: standing, accepted, complete: all_checked, approval: None });
+    let failed = has_errors(&standing);
+    if !failed && incomplete.is_empty() {
+        let unexplained = projects.iter().filter(|project| !project.passed).map(|project| Incomplete {
+            project: Some(project.config.clone()),
+            gap: Gap::new([], Cause::Failed, "the project did not pass, but no error was reported for it"),
+        });
+        incomplete.extend(unexplained);
     }
-    for project in projects {
-        require_complete(&project.analysis.coverage)?;
-    }
-    // One project of several can have nothing but a `package.json`. The number of files of each is in the report.
-    if projects.iter().all(|project| project.analysis.coverage.project_files.is_empty()) {
-        return Err(BackendError::Failed("there are no source files to verify".to_owned()));
-    }
-    if !complete || projects.iter().any(|project| !project.passed) {
-        return Err(BackendError::Failed("a project did not pass, but no error was reported for it".to_owned()));
-    }
-    Ok(Conclusion { diagnostics: standing, accepted, complete: all_checked, approval: Some(CommitApproval(())) })
+    let approval = (!failed && incomplete.is_empty()).then_some(CommitApproval(()));
+    Conclusion { diagnostics: standing, accepted, incomplete, approval }
 }
 
 fn has_errors(diagnostics: &[Diagnostic]) -> bool {
     diagnostics.iter().any(|diagnostic| diagnostic.severity == Severity::Error)
 }
 
-fn missing_checks(coverage: &Coverage) -> Vec<Check> {
-    Check::ALL.into_iter().filter(|check| !coverage.completed.contains(check)).collect()
+/// What is missing from the analysis of `projects`, in their order.
+#[must_use]
+pub fn incomplete_projects(projects: &[ProjectResult]) -> Vec<Incomplete> {
+    let missing = |project: &ProjectResult| {
+        let config = project.config.clone();
+        gaps(&project.analysis.coverage).into_iter().map(move |gap| Incomplete { project: Some(config.clone()), gap })
+    };
+    projects.iter().flat_map(missing).collect()
 }
 
-fn require_complete(coverage: &Coverage) -> Result<(), BackendError> {
-    let missing = missing_checks(coverage);
-    if let Some(place) = coverage.unfinished.first() {
-        return Err(BackendError::LimitExceeded(place.clone()));
-    }
-    if !missing.is_empty() {
-        return Err(BackendError::Incomplete(missing));
+/// What `coverage` lacks for a verdict. A check has to say that it finished: silence is not success.
+fn gaps(coverage: &Coverage) -> Vec<Gap> {
+    let mut gaps = coverage.unfinished.clone();
+    let explained: BTreeSet<Check> = gaps.iter().flat_map(|gap| &gap.checks).copied().collect();
+    let silent: BTreeSet<Check> = coverage.missing().difference(&explained).copied().collect();
+    if !silent.is_empty() {
+        gaps.push(Gap::new(silent, Cause::Failed, "the compiler did not say that it finished this"));
     }
     if coverage.truncated {
-        return Err(BackendError::LimitExceeded("too many findings to report them all".to_owned()));
+        let reason = format!("there are more than {MAX_FINDINGS} findings, and the rest is not in the report");
+        gaps.push(Gap::new([], Cause::Limit, reason));
     }
-    Ok(())
+    gaps
 }
 
 /// The diagnostics of `findings`, in report order and without repeats.
@@ -284,7 +297,7 @@ pub fn compiler_rule(code: u32) -> Rule {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::backend::LibraryFunction;
+    use crate::backend::{BackendError, LibraryFunction};
     use crate::diagnostic::{LineIndex, Related, Role};
 
     fn analysis(kinds: &[FindingKind]) -> Analysis {
@@ -294,15 +307,37 @@ mod tests {
         Analysis { findings, coverage, expected_errors: vec![] }
     }
 
-    fn judge(analysis: &Analysis) -> Result<bool, BackendError> {
-        evaluate(analysis, &Ledger::default()).map(|verdict| matches!(verdict, Verdict::Passed(_)))
+    fn result(analysis: Analysis, passed: bool) -> ProjectResult {
+        ProjectResult { config: "tsconfig.json".into(), analysis, passed }
+    }
+
+    /// The exit code that belongs to the verdict.
+    fn judge(analysis: &Analysis) -> u8 {
+        match evaluate(analysis, &Ledger::default()) {
+            Verdict::Passed(_) => 0,
+            Verdict::Failed => 1,
+            Verdict::Incomplete => 3,
+        }
+    }
+
+    /// The same for a whole run.
+    fn decide(projects: &[ProjectResult], extra: Vec<Diagnostic>, missing: Vec<Incomplete>) -> u8 {
+        let conclusion = conclude(projects, extra, &Ledger::default(), missing);
+        match (conclusion.incomplete.is_empty(), conclusion.approval.is_some()) {
+            (true, true) => 0,
+            (true, false) => 1,
+            (false, approved) => {
+                assert!(!approved, "approved, although something is missing");
+                3
+            }
+        }
     }
 
     #[test]
     fn clean_and_complete_passes() {
-        assert_eq!(judge(&analysis(&[])), Ok(true));
-        assert_eq!(judge(&analysis(&[FindingKind::WeakenedSetting])), Ok(true));
-        assert_eq!(judge(&analysis(&[FindingKind::ExplicitAny])), Ok(false));
+        assert_eq!(judge(&analysis(&[])), 0);
+        assert_eq!(judge(&analysis(&[FindingKind::WeakenedSetting])), 0);
+        assert_eq!(judge(&analysis(&[FindingKind::ExplicitAny])), 1);
     }
 
     /// Every way in which an analysis can be incomplete.
@@ -319,45 +354,97 @@ mod tests {
         truncated.coverage.truncated = true;
         cases.push(truncated);
         let mut unfinished = analysis(&[]);
-        unfinished.coverage.unfinished = vec!["`big` at a.ts:1".to_owned()];
+        // Even if it claims that it finished.
+        unfinished.coverage.unfinished = vec![Gap::new([Check::Behavior], Cause::Limit, "`big` at a.ts:1")];
         cases.push(unfinished);
         cases
     }
 
+    /// Whatever was found, and whichever check is missing.
     #[test]
-    fn incomplete_is_an_error_not_a_pass() {
+    fn a_missing_check_comes_before_every_finding() {
+        let kinds = [
+            FindingKind::WeakenedSetting,
+            FindingKind::ExplicitAny,
+            FindingKind::Compiler(1005),
+            FindingKind::Compiler(2322),
+            FindingKind::UnhandledPromise,
+            FindingKind::UnguardedPromise,
+            FindingKind::ShellInjection,
+            FindingKind::UnverifiedTls,
+        ];
         for mut analysis in incomplete() {
-            assert!(judge(&analysis).is_err());
-            // A warning does not excuse it, and an error is still reported.
-            analysis.findings = vec![Finding::project(FindingKind::WeakenedSetting, "m")];
-            assert!(judge(&analysis).is_err());
-            analysis.findings = vec![Finding::project(FindingKind::Compiler(1005), "m")];
-            assert_eq!(judge(&analysis), Ok(false));
+            assert_eq!(judge(&analysis), 3);
+            assert_eq!(decide(&[result(analysis.clone(), true)], vec![], vec![]), 3);
+            for kind in kinds {
+                analysis.findings = vec![Finding::project(kind, "m")];
+                assert_eq!(judge(&analysis), 3, "{kind:?}");
+                let conclusion = conclude(&[result(analysis.clone(), false)], vec![], &Ledger::default(), vec![]);
+                assert!(conclusion.approval.is_none() && !conclusion.incomplete.is_empty(), "{kind:?}");
+                assert_eq!(conclusion.diagnostics.len(), 1, "{kind:?}: what was found is still reported");
+            }
         }
     }
 
     #[test]
+    fn every_missing_part_is_named_with_its_project() {
+        let mut one = analysis(&[FindingKind::ExplicitAny]);
+        one.coverage.completed.remove(&Check::Types);
+        one.coverage.completed.remove(&Check::Security);
+        one.coverage.unfinished = vec![
+            Gap::new([Check::Security], Cause::Limit, "`a.ts` is too large"),
+            Gap::new([Check::Security], Cause::Limit, "`b.ts` is too large"),
+        ];
+        let mut two = analysis(&[]);
+        two.coverage.truncated = true;
+        let crash = BackendError::Failed("the compiler process ended early".into());
+        let lost = Incomplete { project: Some("lost.json".into()), gap: Gap::everything(&crash) };
+        let projects = [result(one, false), ProjectResult { config: "two.json".into(), ..result(two, false) }];
+        let found: Vec<String> = conclude(&projects, vec![], &Ledger::default(), vec![lost])
+            .incomplete
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        assert_eq!(
+            found,
+            [
+                "`lost.json`: compiler backend failed: the compiler process ended early",
+                "`tsconfig.json`: security: `a.ts` is too large",
+                "`tsconfig.json`: security: `b.ts` is too large",
+                "`tsconfig.json`: types: the compiler did not say that it finished this",
+                "`two.json`: there are more than 50000 findings, and the rest is not in the report",
+            ]
+        );
+    }
+
+    #[test]
     fn a_run_is_approved_only_when_every_project_passed() {
-        let good = ProjectResult { analysis: analysis(&[]), passed: true };
-        let bad = ProjectResult { analysis: analysis(&[FindingKind::ExplicitAny]), passed: false };
-        let approved = |projects: &[ProjectResult], extra, complete| {
-            conclude(projects, extra, &Ledger::default(), complete).map(|conclusion| conclusion.approval.is_some())
-        };
-        assert_eq!(approved(&[good.clone(), good.clone()], vec![], true), Ok(true));
-        assert_eq!(approved(&[good.clone(), bad], vec![], true), Ok(false));
-        let problem = Diagnostic::new(Rule::ExpiredException, "m".into(), None, None, "");
-        assert_eq!(approved(std::slice::from_ref(&good), vec![problem], true), Ok(false));
+        let good = result(analysis(&[]), true);
+        let bad = result(analysis(&[FindingKind::ExplicitAny]), false);
+        let problem = || vec![Diagnostic::new(Rule::ExpiredException, "m".into(), None, None, "")];
+        let lost = || vec![Incomplete { project: None, gap: Gap::new(Check::ALL, Cause::Blocked, "r") }];
+        assert_eq!(decide(&[good.clone(), good.clone()], vec![], vec![]), 0);
+        assert_eq!(decide(&[good.clone(), bad.clone()], vec![], vec![]), 1);
+        assert_eq!(decide(std::slice::from_ref(&good), problem(), vec![]), 1);
 
         // Nothing to blame, but no pass either.
-        assert!(approved(&[], vec![], true).is_err());
+        assert_eq!(decide(&[], vec![], vec![]), 3);
         let mut empty = good.clone();
         empty.analysis.coverage.project_files.clear();
-        assert!(approved(std::slice::from_ref(&empty), vec![], true).is_err());
-        assert_eq!(approved(&[good.clone(), empty], vec![], true), Ok(true));
-        assert!(approved(std::slice::from_ref(&good), vec![], false).is_err());
-        assert!(approved(&[good.clone(), ProjectResult { passed: false, ..good.clone() }], vec![], true).is_err());
-        for analysis in incomplete() {
-            assert!(approved(&[good.clone(), ProjectResult { analysis, passed: true }], vec![], true).is_err());
+        assert_eq!(decide(std::slice::from_ref(&empty), vec![], vec![]), 3);
+        assert_eq!(decide(std::slice::from_ref(&empty), problem(), vec![]), 3);
+        for (extra, cause) in [(vec![], Cause::Failed), (problem(), Cause::Errors)] {
+            let found = conclude(std::slice::from_ref(&empty), extra, &Ledger::default(), vec![]).incomplete;
+            assert!(matches!(&found[..], [only] if only.gap.cause == cause), "{found:?}");
+        }
+        assert_eq!(decide(&[good.clone(), empty], vec![], vec![]), 0);
+        assert_eq!(decide(&[good.clone(), ProjectResult { passed: false, ..good.clone() }], vec![], vec![]), 3);
+        for extra in [vec![], problem()] {
+            assert_eq!(decide(&[good.clone(), bad.clone()], extra.clone(), lost()), 3);
+            for analysis in incomplete() {
+                let projects = [good.clone(), bad.clone(), result(analysis, true)];
+                assert_eq!(decide(&projects, extra.clone(), vec![]), 3);
+            }
         }
     }
 

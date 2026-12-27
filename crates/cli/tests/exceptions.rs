@@ -276,7 +276,7 @@ fn a_baseline_is_not_written_for_a_project_that_cannot_be_checked() {
     let date = soon();
     let create: Vec<&str> = BASELINE.iter().map(|&arg| if arg == "DATE" { &date } else { arg }).collect();
     let (code, _) = report(&directory, &create);
-    assert_eq!((code, files(&directory)), (1, before));
+    assert_eq!((code, files(&directory)), (3, before));
 }
 
 #[test]

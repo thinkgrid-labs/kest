@@ -99,6 +99,7 @@ pub struct Input {
 
 /// A kind of analysis the policy requires.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum Check {
     /// Parsing.
     Syntax,
@@ -118,6 +119,57 @@ impl Check {
     /// Every check; all are mandatory.
     pub const ALL: [Self; 6] =
         [Self::Syntax, Self::Types, Self::Structure, Self::TypeAware, Self::Behavior, Self::Security];
+
+    /// Its name, as in the JSON report.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Syntax => "syntax",
+            Self::Types => "types",
+            Self::Structure => "structure",
+            Self::TypeAware => "typeAware",
+            Self::Behavior => "behavior",
+            Self::Security => "security",
+        }
+    }
+}
+
+/// Why a part of the analysis is missing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Cause {
+    /// Errors that are in the report have to be fixed first.
+    Errors,
+    /// A project that this one references could not be analyzed.
+    Blocked,
+    /// A limit was reached.
+    Limit,
+    /// The toolchain failed.
+    Failed,
+}
+
+/// A part of the analysis that is missing. With one, there is no verdict, whatever else was found.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Gap {
+    /// The checks that did not finish. Empty when all did and something else failed, such as writing the output.
+    pub checks: BTreeSet<Check>,
+    /// The kind of reason.
+    pub cause: Cause,
+    /// The reason, in words.
+    pub reason: String,
+}
+
+impl Gap {
+    /// `checks` did not finish.
+    pub fn new(checks: impl IntoIterator<Item = Check>, cause: Cause, reason: impl Into<String>) -> Self {
+        Self { checks: checks.into_iter().collect(), cause, reason: reason.into() }
+    }
+
+    /// No check can be relied on, because of `error`.
+    #[must_use]
+    pub fn everything(error: &BackendError) -> Self {
+        Self::new(Check::ALL, error.cause(), error.to_string())
+    }
 }
 
 /// What a backend actually analyzed. A passing verdict requires all of it.
@@ -133,8 +185,17 @@ pub struct Coverage {
     pub foreign_sources: Vec<String>,
     /// Whether findings were dropped because there were more than [`MAX_FINDINGS`].
     pub truncated: bool,
-    /// Why a check is not in `completed` although it ran: each place where it gave up.
-    pub unfinished: Vec<String>,
+    /// What is missing and why, such as each place where a check gave up. A check that is named here did not finish, even
+    /// if `completed` has it.
+    pub unfinished: Vec<Gap>,
+}
+
+impl Coverage {
+    /// The checks that are not in `completed`.
+    #[must_use]
+    pub fn missing(&self) -> BTreeSet<Check> {
+        Check::ALL.into_iter().filter(|check| !self.completed.contains(check)).collect()
+    }
 }
 
 /// A fact about the source, before policy.
@@ -328,23 +389,17 @@ pub enum BackendError {
     Unavailable(String),
     /// The backend failed part-way.
     Failed(String),
-    /// The backend finished without doing every mandatory check.
-    Incomplete(Vec<Check>),
     /// A resource limit was reached.
     LimitExceeded(String),
 }
 
 impl BackendError {
-    /// The same error, naming the project it happened in.
+    /// What it means for the analysis.
     #[must_use]
-    pub fn in_project(self, config: &str) -> Self {
+    pub const fn cause(&self) -> Cause {
         match self {
-            Self::Unavailable(_) => self,
-            Self::Failed(reason) => Self::Failed(format!("`{config}`: {reason}")),
-            Self::Incomplete(missing) => {
-                Self::Failed(format!("`{config}`: mandatory analysis was not completed: {missing:?}"))
-            }
-            Self::LimitExceeded(reason) => Self::LimitExceeded(format!("`{config}`: {reason}")),
+            Self::Unavailable(_) | Self::Failed(_) => Cause::Failed,
+            Self::LimitExceeded(_) => Cause::Limit,
         }
     }
 }
@@ -354,9 +409,6 @@ impl fmt::Display for BackendError {
         match self {
             Self::Unavailable(reason) => write!(f, "compiler backend unavailable: {reason}"),
             Self::Failed(reason) => write!(f, "compiler backend failed: {reason}"),
-            Self::Incomplete(missing) => {
-                write!(f, "compiler backend did not complete mandatory analysis: {missing:?}")
-            }
             Self::LimitExceeded(reason) => write!(f, "limit exceeded: {reason}"),
         }
     }

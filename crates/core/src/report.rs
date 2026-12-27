@@ -1,17 +1,19 @@
 //! The result of one command, as people and programs read it. `schema/report.schema.json` describes the JSON form.
 
 use std::collections::BTreeSet;
+use std::fmt;
 
 use serde::Serialize;
 
-use crate::backend::{BackendIdentity, ExpectedError};
+use crate::backend::{BackendIdentity, Check, ExpectedError, Gap};
 use crate::diagnostic::{Diagnostic, Severity};
 use crate::exceptions::{Acceptances, Accepted, Source};
 use crate::handled::AcceptedFunction;
 use crate::policy;
 
-/// Version of the JSON form. Raise it when a field is removed or changes meaning.
-pub const SCHEMA_VERSION: u32 = 2;
+/// Version of the JSON form. Raise it when a field is removed or changes meaning, and when a field can have a value that
+/// the schema did not allow: a reader that checks against the schema would refuse the report.
+pub const SCHEMA_VERSION: u32 = 3;
 
 /// How a command ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -21,9 +23,10 @@ pub enum Status {
     Passed,
     /// Every mandatory check ran, and what stands in the way of a pass is recorded in a migration baseline.
     Migration,
-    /// The project breaks the policy.
+    /// Every mandatory check ran, and the project breaks the policy.
     Failed,
-    /// The toolchain could not reach a verdict. Never treat this as a pass.
+    /// There is no verdict, because a mandatory check did not finish or the command could not run. Violations that were
+    /// found are in the report, and more can exist. Never treat this as a pass.
     Error,
 }
 
@@ -68,8 +71,10 @@ pub struct Policy {
 pub enum ProjectStatus {
     /// Every check ran and nothing stands.
     Passed,
-    /// It has errors.
+    /// Every check ran, and it has errors.
     Failed,
+    /// A check did not finish. It can have errors as well.
+    Incomplete,
     /// It could not be analyzed, because a project it references could not.
     Blocked,
     /// It has no sources of its own and only references others.
@@ -87,6 +92,30 @@ pub struct Project {
     pub files: usize,
     /// Config files of the projects it references.
     pub references: Vec<String>,
+}
+
+/// A part of the analysis that is missing, and where.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Incomplete {
+    /// The config file of the project; absent for the run as a whole.
+    pub project: Option<String>,
+    /// What is missing.
+    #[serde(flatten)]
+    pub gap: Gap,
+}
+
+impl fmt::Display for Incomplete {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some(project) = &self.project {
+            write!(f, "`{project}`: ")?;
+        }
+        // All of them say no more than none.
+        if (1..Check::ALL.len()).contains(&self.gap.checks.len()) {
+            let checks: Vec<&str> = self.gap.checks.iter().map(|check| check.name()).collect();
+            write!(f, "{}: ", checks.join(", "))?;
+        }
+        f.write_str(&self.gap.reason)
+    }
 }
 
 /// What is known about the files on disk.
@@ -132,8 +161,10 @@ pub struct Report {
     pub status: Status,
     /// Whether the project passed with nothing accepted: no exception and no baseline.
     pub strict: bool,
-    /// Why no verdict was reached, when `status` is `error`.
+    /// Why no verdict was reached, when `status` is `error`. If parts of the analysis are missing, the first of them.
     pub error: Option<String>,
+    /// Every part of the analysis that is missing. There is never a verdict if there is one.
+    pub incomplete: Vec<Incomplete>,
     /// Totals.
     pub summary: Summary,
     /// Identifies the sources and configuration that were verified; absent when not all were.
@@ -174,6 +205,7 @@ impl Report {
             status,
             strict: false,
             error: None,
+            incomplete: Vec::new(),
             summary: Summary::default(),
             snapshot: None,
             projects: Vec::new(),
@@ -210,6 +242,22 @@ impl Report {
         self.diagnostics = diagnostics;
         self.accepted = accepted;
         self.handled_promises = functions;
+        self
+    }
+
+    /// Takes the verdict back, because of what is missing. What was found stays in the report.
+    #[must_use]
+    pub fn without_verdict(mut self, missing: impl IntoIterator<Item = Incomplete>) -> Self {
+        self.incomplete.extend(missing);
+        self.status = Status::Error;
+        self.strict = false;
+        self.snapshot = None;
+        // Some of the errors that type tests expect may not have been looked for.
+        self.expected_errors.clear();
+        self.error = self.incomplete.first().map(|first| match self.incomplete.len().saturating_sub(1) {
+            0 => first.to_string(),
+            more => format!("{first} (and {more} more in `incomplete`)"),
+        });
         self
     }
 

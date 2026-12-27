@@ -89,8 +89,13 @@ fn expected_code(directive: &str) -> Option<u32> {
     code.parse().ok().filter(|_| ends)
 }
 
-/// Removes the errors that type tests expected from `findings`, and reports each expectation that was not met.
-pub(crate) fn settle_expectations(findings: &mut Vec<Finding>, expectations: Vec<Expectation>) -> Vec<ExpectedError> {
+/// Removes the errors that type tests expected from `findings`, and reports each expectation that was not met. If the
+/// types were not checked to the end (`checked`), an error that is not there may only not have been found.
+pub(crate) fn settle_expectations(
+    findings: &mut Vec<Finding>,
+    expectations: Vec<Expectation>,
+    checked: bool,
+) -> Vec<ExpectedError> {
     let mut met = Vec::new();
     for Expectation { code, target, location } in expectations {
         let before = findings.len();
@@ -100,6 +105,9 @@ pub(crate) fn settle_expectations(findings: &mut Vec<Finding>, expectations: Vec
             !(same_place && finding.kind == FindingKind::Compiler(code))
         });
         if findings.len() == before {
+            if !checked {
+                continue;
+            }
             let message = format!("expected error TS{code} on line {target}, but the compiler did not report it");
             findings.push(Finding::at(FindingKind::TypeTest, message, location, String::new()));
         } else {
