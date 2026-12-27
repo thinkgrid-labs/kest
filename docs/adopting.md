@@ -32,7 +32,8 @@ This writes `strict-baseline.json`. From then on only new violations fail.
   an existing baseline.
 - A new version of Kest can report more. If so, fix what is new, or delete the baseline and write a new one. Policy 0.6
   added PRM003 and PRM004. Policy 0.7 finds more with PRM001, PRM002, PRM003 and COV001. Policy 0.8 finds less with
-  PRM001. If an entry was only for that, run `kest baseline --shrink`.
+  PRM001. If an entry was only for that, run `kest baseline --shrink`. Policy 0.9 adds [SEC001 and SEC002](#security-rules).
+  No other rule changed, and existing entries stay valid.
 - It ends on the given date, at most a year away.
 
 When the baseline is empty, delete it and drop `--migration`.
@@ -64,6 +65,39 @@ once somebody edits it, because its fingerprint changes.
 
 `file` is relative to `strict-exceptions.json`. The report names files relative to where you run Kest, and files outside of
 that with their full path, so for a package beside yours write `../other/src/ids.ts`.
+
+### Security rules
+
+SEC001 and SEC002 came with policy 0.9. **Fix a finding if you can**: the fix is usually one line, and
+`kest explain SEC001` shows it. A baseline can record them as well, but it means that the hole stays open until somebody
+closes it.
+
+The fingerprint of a security finding depends on the line and on what makes it unsafe: which input of which tool or route
+reaches the shell, or which setting turns the check off. So an entry never covers more than what was reviewed:
+
+| Change | The entry |
+|---|---|
+| The line moves, or the code around it changes | Still matches |
+| Another tool or route reaches the same line | No longer matches. Both the entry and the new finding are reported |
+| Another field of the same input reaches it | No longer matches |
+| The same line is there twice | Needs `"count": 2` |
+
+For a connection of a test that needs `rejectUnauthorized: false`, accept that line:
+
+```json
+{
+  "rule": "SEC002",
+  "file": "test/server.test.ts",
+  "fingerprint": "copy it from `check --format json`",
+  "count": 1,
+  "reason": "connects to a server that this test starts itself",
+  "owner": "platform team",
+  "expires": "2027-06-30"
+}
+```
+
+There is no setting that turns a security rule off, none for test directories, and none that names functions that make input
+safe. Kest could not check such a claim.
 
 ## 4. Name functions that handle their own failures
 

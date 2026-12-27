@@ -23,6 +23,8 @@ own codes, such as `TS2322`.
 | FLW001 | Code that cannot run | Baseline |
 | FLW002 | A `case` that falls through | Baseline |
 | RET001 | A path that returns nothing | Baseline |
+| SEC001 | [Input from outside in a shell command](#sec001-input-that-reaches-a-shell) | Exception or baseline |
+| SEC002 | [A connection that accepts any certificate](#sec002-connections-that-accept-any-certificate) | Exception or baseline |
 | TSC001 | Any other error of the TypeScript compiler | Baseline, only if the project did not have it before |
 
 Errors under a removed `@ts-ignore` are reported too, so one directive can lead to two reports.
@@ -144,6 +146,64 @@ that is already fulfilled is not reported, and neither is one in an `async` gene
 
 An approved function is still reported here, because the approval says nothing about when its work is done.
 
+### Security
+
+Two rules report what the source proves. **No report does not mean that the code is safe.** Kest follows a value only
+through code that it can read, and stays silent where it cannot tell. It is not a security scanner: use one such as
+[CodeQL](https://codeql.github.com/) as well.
+
+Neither rule goes by names or types. `execSync` counts only if it is the function of `node:child_process`, under whatever
+name, and `req` only if it is what the framework passes to a handler. A cast changes nothing.
+
+#### SEC001: input that reaches a shell
+
+```ts
+server.tool("ping", { host: z.string() }, async ({ host }) => {
+  await execAsync(`ping -c 1 ${host}`); // `host` can be "x; cat ~/.npmrc"
+});
+```
+
+Reported if input from outside becomes part of the text that a shell reads. Pass it as an argument of its own instead, and
+no shell reads it: `execFile("ping", ["-c", "1", "--", host])`.
+
+| | |
+|---|---|
+| Input | Tools and prompts of an MCP server, also through `setRequestHandler` (`@modelcontextprotocol/sdk` 1.x, `@modelcontextprotocol/server` 2.x), requests of `node:http` and `node:https`, of Express 4 and 5, and of routes in NestJS 10 to 12 |
+| Shell | `exec`, `execSync`, `spawn`, `spawnSync`, `execFile` and `execFileSync` with `shell`, a shell started by name as in `spawn("sh", ["-c", text])`, and the same through `promisify` |
+| Followed | Variables, templates, `+`, `join`, lists, objects, destructuring, classes, constants of other files, and up to two calls of functions in the project |
+
+A finding names the input and the shell command. `related` lists where the input `comesFromHere` and which calls it
+`passesHere`.
+
+Kest does not know what a check is worth. **So any visible check of the value silences the rule, also a weak one**: a
+comparison, `test`, `includes`, a function of the project that gets the value and can throw, a zod `regex` or `refine`, a
+guard or a middleware before the handler. These do not count:
+
+- a check of another value, after the command, on another way through the function, or before the variable gets a new value
+- a middleware that is added after the route or for another one
+- a cast, a type, a comment, or a function that is only named `sanitize`. If its body is in sight, its result is followed
+
+A parameter of an exported function is not taken for input. Its name and its type do not say who calls it.
+
+#### SEC002: connections that accept any certificate
+
+```ts
+https.get({ host, rejectUnauthorized: false }, read);
+process.env.NODE_TLS_REJECT_UNAUTHORIZED = "0"; // Every connection of the process
+```
+
+The connection is encrypted, but to whoever answers. For a certificate of your own, pass the certificate of its authority
+as `ca`, or set `NODE_EXTRA_CA_CERTS`.
+
+The setting is reported only where it reaches a client: `request`, `get` and `Agent` of `node:https`, `undici` 5 to 8, `pg` 8,
+`ioredis` 5 and 6, `ws` 8 and `nodemailer` 6 to 11. An object that is never used, a value that is replaced before the
+connection, and a server that asks its clients for certificates are fine. So is `"0"` in the environment if the next
+statement takes it back.
+
+A report does not say that somebody can attack the program. It says that this connection does not know whom it talks to. In a
+test against a local server that can be what you want. There is no setting for test directories: ask for an
+[exception](adopting.md#security-rules) for the line.
+
 ## Project
 
 These can never be accepted, except COV001.
@@ -233,6 +293,25 @@ A call of an [approved function](adopting.md#4-name-functions-that-handle-their-
 - the library hands back an object of the project that it got earlier, as `useQueryClient()` does with the `client` of
   `QueryClientProvider`
 - the library was set up to fail, or fails because of plain text, a number or the value of an approved option
+
+SEC001 does not see input that
+
+- was checked, however badly, such as with `/[a-z]+/` instead of `/^[a-z]+$/`, or only `if (strict)`. **Look for this in review**
+- comes from an MCP resource, Fastify, Hono, Next.js, `node:net`, a queue, a file, the environment or the command line
+- goes through more than two functions of the project, a library, `replace(...)`, or a class that replaces a method of another
+- reaches a handler that a function of the project wraps, as in `handled(async (request) => ...)`
+- arrives in a NestJS DTO whose class has decorators, or in a project with global guards, pipes or interceptors of its own
+- is read by a function that is passed on, from a variable that gets another value further down
+- reaches a program that starts a shell by itself, or that takes it for an option, such as `git` or `tar`
+- is in JavaScript that sets its handlers on `module.exports`
+
+SEC002 does not see
+
+- `tls.connect`, and libraries that are not in the list
+- a setting that is computed, such as `rejectUnauthorized: !isLocal`, or that comes from a file or the environment
+- `Object.assign(process.env, { ... })`, `https.globalAgent.options`, and the variable set outside of the program
+- `checkServerIdentity: () => undefined`, which accepts a valid certificate of another server
+- a setting that the code tests before it connects, or a connection whose certificate the code looks at itself
 
 These patterns are missed because of the compiler version in use:
 

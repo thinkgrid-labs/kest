@@ -75,6 +75,39 @@ mention this parameter at all? [discarded.rs](../crates/backend-tsrs/src/behavio
 handler: does it always throw, and is it a method that needs its object? Each answer is kept, so a function is read once.
 The gaps that follow from this are in [rules.md](rules.md#known-gaps).
 
+## Following values
+
+SEC001 and SEC002 ask where a value comes from. [security.rs](../crates/backend-tsrs/src/security.rs) answers that
+backwards, starting at the operation.
+
+1. **Choose.** While the other rules visit a file, calls are noted whose name could be a shell command or a connection.
+   Most files have none and cost nothing more. The name only decides what is looked at, never what is reported.
+2. **Identify.** [library.rs](../crates/backend-tsrs/src/security/library.rs) follows the function to its import and the
+   package that it comes from. A function of the project with the same name is not the operation, and the type of an
+   object is not proof of what made it.
+3. **Trace.** [trace.rs](../crates/backend-tsrs/src/security/trace.rs) follows the value back to fixed text, input from
+   outside, or "not known". A value that can be made in several ways keeps all of them.
+4. **Doubt.** [checks.rs](../crates/backend-tsrs/src/security/checks.rs) looks for code that tests the value on the way. If
+   there is any, the value is not known.
+5. **Report** only what is proven on some way: input from outside, in text that a shell reads.
+
+"Not known" is not "safe". It is never shown as such, and [rules.md](rules.md#known-gaps) lists what leads to it.
+
+The limits are part of the policy and no option changes them:
+
+| | |
+|---|---|
+| Steps for one file | 2,000,000. In 35 real projects, the most was @@STEPS@@ |
+| Calls of project functions in a row | 2 |
+| Ways in which a value can be made, and parts of each | 24 and 48 |
+| Nesting | 10,000 |
+
+Too many calls, ways or parts make a value "not known". Running out of steps or nesting means that the file was not
+checked: there is no verdict, and nothing is written.
+
+The fingerprint of a finding contains its origin: a digest of the inputs that reach the operation. So an exception for one
+tool does not cover another that uses the same function.
+
 ## Finding what runs
 
 Where a declaration describes a module, the compiler looks no further. For each import that ends at a declaration of the

@@ -37,7 +37,7 @@ Kest makes a different trade-off: **code must meet an explicit compile-time poli
 
 Detect JavaScript and TypeScript that is demonstrably dangerous, beyond ordinary type correctness, and keep it out of the build. Generated and human-written software pass the same deterministic quality gate. Developers and AI agents should get actionable feedback that explains what failed, why it failed, and how to fix it rather than how to silence it.
 
-Today Kest enforces type strictness and correct use of promises, including some promises that fail before anything handles them. Wider analysis of runtime behavior is in progress, and analysis of security problems is not built yet; see [Vision and roadmap](docs/roadmap.md).
+Today Kest enforces type strictness and correct use of promises, including some promises that fail before anything handles them. It also stops two security problems that it can prove from the source: input from outside that reaches a shell, and connections that accept any certificate. It is not a security scanner; see [Security rules](docs/rules.md#security) and [Vision and roadmap](docs/roadmap.md).
 
 Kest's engineering principles are **Knowledge, Enforcement, Strictness, and Trust**:
 
@@ -54,6 +54,7 @@ Kest's engineering principles are **Knowledge, Enforcement, Strictness, and Trus
 | Type discipline | Reports explicit, implicit, and leaked `any`, unverified assertions, and non-null shortcuts. |
 | Diagnostic integrity | Reports prohibited suppression directives and the errors they would hide. Approved type tests use a separate controlled mechanism. |
 | Async correctness | Flags unhandled or misused promises: discarded ones, ones whose handler always fails, ones in a variable that can fail before they have a handler, and ones that leave a `try` before they finish. |
+| Security | Reports input from an MCP tool or an HTTP request that becomes part of a shell command, and TLS connections that do not check the certificate of the server. Two narrow rules, not a security audit. |
 | Source coverage | Names source that nothing checks, such as JavaScript behind a hand-written declaration. An error with `--require-coverage`. |
 | Control flow | Detects unreachable code, accidental switch fallthrough, and missing returns. |
 | Verified compilation | Checks each referenced project before writing new build output; incomplete verification never counts as success. |
@@ -92,6 +93,33 @@ failed: 1 error(s), 0 warning(s); nothing was written
 ```
 
 On 17 public projects, this rule and its companion PRM004 reported 64 places. Each was reviewed: 14 are defects in production code, one has little effect, and 49 are in tests, where a failure would be blamed on the wrong test. No false alarm is known. [How it decides, and what it misses](docs/rules.md#promises-in-variables).
+
+### Input that a shell runs
+
+An MCP tool that pings a host. The types are right, and `host` can be `x; cat ~/.npmrc`:
+
+```typescript
+server.tool("ping", { host: z.string() }, async ({ host }) => {
+  const { stdout } = await execAsync(`ping -c 1 ${host}`);
+  return { content: [{ type: "text", text: stdout }] };
+});
+```
+
+```text
+$ kest check
+error[SEC001]: input `host` of the MCP tool `ping` becomes part of a shell command that `exec` runs
+  --> src/index.ts:10:38
+   |
+10 |   const { stdout } = await execAsync(`ping -c 1 ${host}`);
+   |                                      ^^^^^^^^^^^^^^^^^^^
+   = src/index.ts:9:1: the input comes from here
+   = why: Input from outside the program becomes part of a command line that a shell reads. Characters such as `;`, `|` or `$(...)` in it start other commands, with the rights of this program.
+   = help: Start the program without a shell: `execFile` or `spawn` with a list of arguments, and without the `shell` option. [...]
+
+failed: 1 error(s), 0 warning(s); nothing was written
+```
+
+Kest follows the value from the tool to the shell, also through variables and up to two functions. It checks that `execAsync` really is the `exec` of Node.js, and that `server` really is an MCP server, instead of trusting names or types. It says nothing where it cannot tell, for example if the code tests `host` first. [What it follows, and what it misses](docs/rules.md#security).
 
 ### No way around the types
 
@@ -233,6 +261,7 @@ Kest is a developing toolchain, not a proof of program correctness.
 
 - TypeScript is the supported language today. Further languages or compiler backends are a longer-term direction, not a supported feature.
 - Kest does not make TypeScript sound or memory-safe, and it cannot prove business logic correctness. Type guards and installed declaration files remain trust boundaries.
+- The security rules find two kinds of problems, and only where the source shows the whole way. No report does not mean that code is safe. Use a security scanner such as [CodeQL](https://codeql.github.com/) as well, and keep reviewing.
 - The compiler backend is young. Kest compares diagnostics with Microsoft's `tsc` and type-aware findings with tsgolint, and documents [known differences](docs/rules.md#known-gaps).
 - A failed build does not make output from an earlier successful build current; use Kest's output state and build only from verified inputs.
 - Kest replaces neither bundlers and frameworks nor the TypeScript that your editor uses. `next build` and `nest build` still need the `typescript` package.

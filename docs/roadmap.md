@@ -30,11 +30,11 @@ security audit, and not a collection of style rules.
 | M1 | Mandatory type strictness, verified builds, exceptions and baselines | Done |
 | M2 | Make strictness practical in real projects, without weakening it: approved promise functions, guides for adoption, CI and coding agents, validation on real projects | Done |
 | M3 | Behavioral and runtime safety analysis | Done: promises that lose their failure (PRM003, PRM004), handlers that always fail (PRM001), async callbacks behind a condition (PRM002), JavaScript behind declarations (COV001) |
-| M4 | Security-oriented static analysis | Approved, not started |
+| M4 | Security-oriented static analysis | In progress: input from outside that reaches a shell (SEC001), connections that accept any certificate (SEC002). Further rules are not decided |
 | 0.1.0 | First public release: npm packages, programs for six platforms, guides for frameworks | Prepared. Deferred until M4 is done |
 
-There are no dates. Until 0.1.0, Kest is [built from source](installation.md#from-source). Of M3, only the rules named
-above exist, and nothing from M4 does. The examples below show the direction. Which rules are built is decided at the
+There are no dates. Until 0.1.0, Kest is [built from source](installation.md#from-source). Of M3 and M4, only the rules
+named above exist. The examples below show the direction. Which rules are built is decided at the
 start of each milestone. Further rules for M3 were left out, because real projects gave too little evidence for them.
 
 ### M3: behavioral and runtime safety
@@ -50,10 +50,13 @@ Code whose types are right and whose behavior is wrong. For example:
 
 Code that is dangerous when someone means harm. For example:
 
-- Text from outside that reaches a shell, a database query, `eval` or HTML
+- Text from outside that reaches a database query, `eval` or HTML. For a shell, this is SEC001
 - Secrets written in source
 - Weak randomness or cryptography where a secret is made
 - Paths and addresses taken from a request without a check
+
+Kest will not become a general security scanner. A rule is added only if the source can prove the problem. Tools such as
+[CodeQL](https://codeql.github.com/) look for far more, and accept false alarms for it. Use one of them as well.
 
 ### What a new rule has to show
 

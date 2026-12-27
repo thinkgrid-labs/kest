@@ -36,6 +36,9 @@ Kest has no exceptions for frameworks. What they generate or require is checked 
 `kest init` writes a configuration that builds from `src` to `dist`. For Node.js, also install `@types/node` and set
 `"types": ["node"]`. For `async` handlers in Express 4, see [adopting](adopting.md#express).
 
+Input of an Express handler or an MCP tool that reaches a shell is [SEC001](rules.md#security). A plain `node:http` server
+and NestJS routes count too. Fastify, Hono and Next.js are not looked at yet.
+
 ## React and Vite
 
 ```json
