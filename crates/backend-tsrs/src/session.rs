@@ -6,8 +6,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use kest_core::policy::{EmitApproval, LockedFlag};
 use kest_core::{
-    Analysis, Artifact, ArtifactSink, BackendError, Check, DeclarationSink, Description, Finding, FindingKind, Input,
-    MAX_FINDINGS, Mode, ProjectRequest, ProvisionalDeclaration, Session,
+    Analysis, Artifact, ArtifactSink, BackendError, Cause, Check, DeclarationSink, Description, Finding, FindingKind,
+    Gap, Input, MAX_FINDINGS, Mode, ProjectRequest, ProvisionalDeclaration, Session,
 };
 use tsrs_ast::{Kind, Node, SourceFile};
 use tsrs_compiler::projectreferencefilemapper::resolution_host_for;
@@ -124,11 +124,6 @@ impl TsrsSession {
             tsrs_compiler::new_program(&Context::background(), ProgramOptions::new(P::new(config), compiler_host))
                 .map_err(|_| BackendError::Failed("program creation was cancelled".to_owned()))?;
         session.program = Some(program);
-        for path in session.snapshot.unreadable() {
-            let path = facts::display_path(&path, &session.working_directory);
-            let message = format!("`{path}` exists but cannot be read");
-            session.findings.push(Finding::project(FindingKind::UnsupportedProject, message));
-        }
         Ok(session)
     }
 
@@ -364,14 +359,29 @@ impl TsrsSession {
 impl Session for TsrsSession {
     fn analyze(&mut self) -> Result<Analysis, BackendError> {
         let mut analysis = Analysis::default();
-        if let Some(program) = self.program {
-            if self.mode == Mode::AsConfigured {
-                self.analyze_as_configured(program)?;
-            } else {
-                self.analyze_enforced(program, &mut analysis)?;
+        match self.program {
+            Some(program) if self.mode == Mode::AsConfigured => self.analyze_as_configured(program)?,
+            Some(program) => {
+                // What was found before it failed is still true.
+                if let Err(error) = self.analyze_enforced(program, &mut analysis) {
+                    let gap = Gap::new(analysis.coverage.missing(), error.cause(), error.to_string());
+                    analysis.coverage.unfinished.push(gap);
+                }
+            }
+            None => {
+                let reason = "the project was not loaded, because its configuration has to be fixed first";
+                analysis.coverage.unfinished.push(Gap::new(Check::ALL, Cause::Errors, reason));
             }
         }
         self.snapshot.seal();
+        // Here and not earlier, because files are also read during the analysis.
+        for path in self.snapshot.unreadable() {
+            let path = facts::display_path(&path, &self.working_directory);
+            let message = format!("`{path}` exists but cannot be read");
+            self.findings.push(Finding::project(FindingKind::UnsupportedProject, message));
+            let reason = format!("`{path}` cannot be read, so what is in it was not checked");
+            analysis.coverage.unfinished.push(Gap::new(Check::ALL, Cause::Errors, reason));
+        }
         if self.overlay.is_broken() {
             return Err(BackendError::Failed("a generated declaration changed after it was written".to_owned()));
         }
@@ -431,9 +441,14 @@ impl TsrsSession {
             program.bind_source_files();
             broken |= self.report(&program.get_global_diagnostics(&context))?;
         }
-        if !broken {
-            let (unfinished, unsure) = self.check_types(program, &context, &files)?;
+        if broken {
+            let reason = "not run, because the errors that were found before have to be fixed first";
+            coverage.unfinished.push(Gap::new(coverage.missing(), Cause::Errors, reason));
+        } else {
+            let checked = self.check_types(program, &context, &files);
             self.check_type_test_imports(program, &files);
+            analysis.expected_errors = facts::settle_expectations(&mut self.findings, expectations, checked.is_ok());
+            let (unfinished, unsure) = checked?;
             coverage.completed.insert(Check::Types);
             coverage.completed.insert(Check::TypeAware);
             if unfinished.is_empty() {
@@ -442,9 +457,9 @@ impl TsrsSession {
             if unsure.is_empty() {
                 coverage.completed.insert(Check::Security);
             }
-            coverage.unfinished = unfinished;
-            coverage.unfinished.extend(unsure);
-            analysis.expected_errors = facts::settle_expectations(&mut self.findings, expectations);
+            let given_up = |check| move |reason| Gap::new([check], Cause::Limit, reason);
+            coverage.unfinished.extend(unfinished.into_iter().map(given_up(Check::Behavior)));
+            coverage.unfinished.extend(unsure.into_iter().map(given_up(Check::Security)));
         }
         Ok(())
     }

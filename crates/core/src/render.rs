@@ -4,7 +4,10 @@ use std::fmt::Write as _;
 
 use crate::diagnostic::{Diagnostic, Severity};
 use crate::exceptions::{BASELINE_FILE, Source};
-use crate::report::{OutputState, ProjectStatus, Report, Status};
+use crate::report::{OutputState, Report, Status};
+
+/// Missing parts of the analysis that are shown. A project can have thousands of functions that are too large.
+const MAX_INCOMPLETE: usize = 10;
 
 /// Renders a report as text.
 #[must_use]
@@ -55,10 +58,6 @@ pub fn render_human(report: &Report) -> String {
         let (file, line_number, code) = (printable(&test.file), test.line, &test.compiler_code);
         line(&mut out, format_args!("type test {file}:{line_number}: rejected with {code} as expected"));
     }
-    for project in report.projects.iter().filter(|project| project.status == ProjectStatus::Blocked) {
-        let config = printable(&project.config);
-        line(&mut out, format_args!("not verified: {config}, because a project it references could not be analyzed"));
-    }
     for artifact in &report.output.written {
         line(&mut out, format_args!("wrote {}", printable(artifact)));
     }
@@ -71,7 +70,14 @@ pub fn render_human(report: &Report) -> String {
 }
 
 fn render_outcome(out: &mut String, report: &Report) {
-    if let Some(error) = &report.error {
+    for missing in report.incomplete.iter().take(MAX_INCOMPLETE) {
+        line(out, format_args!("incomplete: {}", printable(&missing.to_string())));
+    }
+    let more = report.incomplete.len().saturating_sub(MAX_INCOMPLETE);
+    if more > 0 {
+        line(out, format_args!("incomplete: and {more} more (all are listed with `--format json`)"));
+    }
+    if let Some(error) = report.error.as_ref().filter(|_| report.incomplete.is_empty()) {
         line(out, format_args!("error: {}", printable(error)));
     }
     let summary = &report.summary;
@@ -103,6 +109,10 @@ fn render_outcome(out: &mut String, report: &Report) {
             line(out, format_args!("failed: {counts}; nothing was written"));
         }
         Status::Failed => line(out, format_args!("failed: {counts}")),
+        Status::Error if !report.incomplete.is_empty() => {
+            line(out, format_args!("no verdict: the analysis is incomplete, so there can be more than was found"));
+            line(out, format_args!("found so far: {counts}; nothing was written"));
+        }
         Status::Error => line(out, format_args!("no verdict: the project was not verified")),
     }
     match report.output.state {
@@ -180,9 +190,10 @@ pub(crate) fn printable(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::backend::BackendIdentity;
+    use crate::backend::{BackendIdentity, Cause, Check, Gap};
     use crate::diagnostic::LineIndex;
     use crate::exceptions::Acceptances;
+    use crate::report::Incomplete;
     use crate::rule::Rule;
 
     fn render(text: &str, start: usize, end: usize) -> String {
@@ -217,6 +228,29 @@ mod tests {
         assert!(beside.contains("]: any") && beside.contains("failed: 3 error(s)"), "{beside}");
         let alone = render(None);
         assert!(alone.contains("]: broken") && !alone.contains("not shown"), "{alone}");
+    }
+
+    #[test]
+    fn a_report_without_a_verdict_shows_what_was_found_and_what_is_missing() {
+        let backend = BackendIdentity { name: "b", version: "0", typescript_version: "0", rules: String::new() };
+        let any = Diagnostic::new(Rule::ExplicitAny, "msg".into(), None, None, "");
+        let missing = |index| Incomplete {
+            project: Some("p.json".into()),
+            gap: Gap::new([Check::Behavior, Check::Security], Cause::Limit, format!("\u{1b}reason {index}")),
+        };
+        let report = Report::new("t", "0", backend, Status::Failed).with_results(vec![any], Acceptances::default());
+        let one = render_human(&report.clone().without_verdict([missing(1)]));
+        for part in [
+            "error[ANY001]: msg",
+            "incomplete: `p.json`: behavior, security:  reason 1\n",
+            "no verdict: the analysis is incomplete",
+            "found so far: 1 error(s), 0 warning(s); nothing was written",
+        ] {
+            assert!(one.contains(part), "{part}: {one}");
+        }
+        assert!(!one.contains("passed") && !one.contains("failed:"), "{one}");
+        let many = render_human(&report.without_verdict((0..12).map(missing)));
+        assert!(many.contains("reason 9\n") && !many.contains("reason 10") && many.contains("and 2 more"), "{many}");
     }
 
     #[test]

@@ -16,9 +16,9 @@ A new project without a `tsconfig.json` can start with `npx kest init`.
 | Exit code | Meaning |
 |---|---|
 | 0 | Passed |
-| 1 | Violations |
+| 1 | Every check finished, and there are violations |
 | 2 | Wrong options, or no project configuration |
-| 3 | No verdict: the check could not finish. Never a pass |
+| 3 | No verdict: a check did not finish, whether or not violations were found. Never a pass |
 
 `kest explain ANY001` explains a rule. `kest check --format json` prints a report for tools and coding agents.
 

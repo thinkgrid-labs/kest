@@ -25,6 +25,9 @@ A baseline does not cover errors that your project already had. These are the us
 | TS2307 `Cannot find module` | Packages are not installed, or a generated file is missing | Run your package manager and the step that generates it, such as `prisma generate` or `next typegen` |
 | TS2307 for a package of the same repository | Its declarations are not built | Build it first, or make it a [project reference](https://www.typescriptlang.org/docs/handbook/project-references.html). Kest checks references itself |
 
+While one of the errors about settings stands, the other checks do not run and the exit code is 3. No baseline can be written
+until they are fixed.
+
 If a config extends another one that has a removed setting, `null` takes it out: `"baseUrl": null`.
 
 ## Reports
@@ -67,8 +70,16 @@ with a fixed list right before the command. Better, start the program [without a
 
 ## No verdict (exit code 3)
 
+A check did not finish, so nobody knows whether there are more violations. Those that were found are listed as usual. Each
+line that starts with `incomplete:` names the project, the check and the reason.
+
 | Message | What to do |
 |---|---|
+| Not run, because the errors that were found before have to be fixed first | Fix the errors in the report, then run again. After an error in the syntax or in the settings, such as TS5102, the later checks do not run |
+| No project was analyzed, or the project was not loaded | Fix the references or the configuration that the report names |
+| Not analyzed, because a project that it references could not be analyzed | Fix that project first |
+| A file or directory cannot be read | Give Kest the right to read it, or move it out of the project |
+| The compiler did not say that it finished this | A fault in Kest. Please open an issue |
 | Time limit | Raise `--timeout`, in seconds. The default is 600 |
 | A function is too large to follow its promises | Split the function that the message names. No option raises this limit |
 | The file is too large or too deeply nested to follow the values in it | Split the file that the message names, or move the code that starts programs or opens connections to a file of its own. No option raises this limit |

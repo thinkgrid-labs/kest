@@ -7,12 +7,12 @@ use kest_core::exceptions::{Ledger, absolute};
 use kest_core::graph::{MAX_PROJECTS, build_order};
 use kest_core::policy::{self, ProjectResult};
 use kest_core::{
-    BackendError, Description, Diagnostic, Input, Mode, Mount, Project, ProjectRequest, ProjectStatus, Rule,
-    sha256_list,
+    BackendError, Cause, Check, Description, Diagnostic, Gap, Incomplete, Input, Mode, Mount, Project, ProjectRequest,
+    ProjectStatus, Rule, sha256_list,
 };
 
 use crate::supervisor::Engine;
-use crate::worker::VerifyRequest;
+use crate::worker::{Verified, VerifyRequest};
 
 /// What to verify.
 pub(crate) struct Target {
@@ -37,8 +37,8 @@ pub(crate) struct Results {
     pub(crate) problems: Vec<Diagnostic>,
     /// Compiled files of every project that passed.
     pub(crate) artifacts: Vec<Mount>,
-    /// Whether every project was analyzed.
-    pub(crate) complete: bool,
+    /// What could not be analyzed at all. What is missing from a project in `verified` is in its coverage.
+    pub(crate) missing: Vec<Incomplete>,
     inputs: Inputs,
 }
 
@@ -75,6 +75,11 @@ impl Results {
     fn problem(&mut self, message: String) {
         self.problems.push(Diagnostic::new(Rule::UnsupportedProject, message, None, None, ""));
     }
+
+    /// Notes that nothing is known about the project `config`.
+    fn lose(&mut self, config: String, gap: Gap) {
+        self.missing.push(Incomplete { project: Some(config), gap });
+    }
 }
 
 /// `path` as reported: relative to the working directory when inside it.
@@ -100,12 +105,9 @@ impl Target {
         }
     }
 
-    /// Reads the root config and every config it leads to. A reference that leads nowhere is a problem.
-    fn describe_all(
-        &self,
-        engine: &mut dyn Engine,
-        results: &mut Results,
-    ) -> Result<BTreeMap<String, Description>, BackendError> {
+    /// Reads the root config and every config it leads to. A reference that leads nowhere is a problem. Absent when one
+    /// cannot be read, which `results` then explains.
+    fn describe_all(&self, engine: &mut dyn Engine, results: &mut Results) -> Option<BTreeMap<String, Description>> {
         let mut described = BTreeMap::new();
         let mut waiting = vec![self.config.clone()];
         while let Some(config) = waiting.pop() {
@@ -113,11 +115,21 @@ impl Target {
                 continue;
             }
             if described.len() >= MAX_PROJECTS {
-                return Err(BackendError::LimitExceeded(format!("more than {MAX_PROJECTS} referenced projects")));
+                let error = BackendError::LimitExceeded(format!("more than {MAX_PROJECTS} referenced projects"));
+                results.lose(self.show(&config), Gap::everything(&error));
+                return None;
             }
-            let description = engine.describe(&self.request(&config));
-            let mut description = description.map_err(|error| error.in_project(&self.show(&config)))?;
-            results.inputs.add(std::mem::take(&mut description.inputs))?;
+            let description = engine.describe(&self.request(&config)).and_then(|mut description| {
+                results.inputs.add(std::mem::take(&mut description.inputs))?;
+                Ok(description)
+            });
+            let mut description = match description {
+                Ok(description) => description,
+                Err(error) => {
+                    results.lose(self.show(&config), Gap::everything(&error));
+                    return None;
+                }
+            };
             for reference in &mut description.references {
                 *reference = absolute("", reference);
                 if Path::new(reference).is_file() {
@@ -129,30 +141,27 @@ impl Target {
             }
             described.insert(config, description);
         }
-        Ok(described)
+        Some(described)
     }
 
     /// Verifies every project, each after the ones it references. `ledger` learns which errors projects have of their
-    /// own.
-    pub(crate) fn verify(
-        &self,
-        engine: &mut dyn Engine,
-        ledger: &mut Ledger,
-        staging: &Path,
-    ) -> Result<Results, BackendError> {
+    /// own. A project that cannot be analyzed does not stop the others: what is wrong with them is still worth knowing.
+    pub(crate) fn verify(&self, engine: &mut dyn Engine, ledger: &mut Ledger, staging: &Path) -> Results {
         let mut results = Results::default();
-        let described = self.describe_all(engine, &mut results)?;
+        let Some(described) = self.describe_all(engine, &mut results) else { return results };
         let references = described.iter().map(|(config, one)| (config.clone(), one.references.clone())).collect();
         let order = match build_order(&references, &self.config) {
             Ok(order) => order,
             Err(cycle) => {
                 let cycle: Vec<String> = cycle.iter().map(|config| format!("`{}`", self.show(config))).collect();
                 results.problem(format!("project references form a cycle: {}", cycle.join(" -> ")));
-                return Ok(results);
+                Vec::new()
             }
         };
         if !results.problems.is_empty() {
-            return Ok(results);
+            let reason = "no project was analyzed, because the references have to be fixed first";
+            results.lose(self.show(&self.config), Gap::new(Check::ALL, Cause::Errors, reason));
+            return results;
         }
         if self.build && described.values().all(|one| one.no_emit || is_solution(one)) {
             results.problem(format!(
@@ -160,7 +169,6 @@ impl Target {
                 self.show(&self.config)
             ));
         }
-        results.complete = true;
         let needed: BTreeSet<&String> = described.values().flat_map(|one| &one.references).collect();
         let mut available: BTreeMap<&String, Available> = BTreeMap::new();
         for (index, config) in order.iter().enumerate() {
@@ -173,25 +181,38 @@ impl Target {
                 let mut project = self.request(config);
                 project.mounts = before.mounts.values().cloned().collect();
                 project.masked = before.masked.iter().cloned().collect();
-                self.learn_own_errors(engine, &project, ledger, &mut results)?;
                 let request = VerifyRequest {
                     project,
-                    ledger: ledger.clone(),
+                    ledger: Ledger::default(),
                     build: self.build && !one.no_emit,
                     has_dependents: needed.contains(config),
                     staging: staging.to_owned(),
                     prefix: index.to_string(),
                 };
-                let verified = engine.verify(request).map_err(|error| error.in_project(&self.show(config)))?;
-                results.inputs.add(verified.inputs)?;
-                let after = verified.declarations.map(|mounts| before.with(mounts, &one.output_directories));
-                let files = verified.analysis.coverage.project_files.len();
-                self.refuse_type_tests(config, one, &verified.analysis.coverage.project_files, &mut results);
-                results.artifacts.extend(verified.artifacts);
-                results.verified.push(ProjectResult { analysis: verified.analysis, passed: verified.passed });
-                (if verified.passed { ProjectStatus::Passed } else { ProjectStatus::Failed }, files, after)
+                match self.verify_one(engine, request, ledger, &mut results) {
+                    Ok(verified) => {
+                        let after = verified.declarations.map(|mounts| before.with(mounts, &one.output_directories));
+                        let files = verified.analysis.coverage.project_files.len();
+                        self.refuse_type_tests(config, one, &verified.analysis.coverage.project_files, &mut results);
+                        results.artifacts.extend(verified.artifacts);
+                        let (config, passed) = (self.show(config), verified.passed);
+                        let result = [ProjectResult { config, analysis: verified.analysis, passed }];
+                        let status = match (passed, policy::incomplete_projects(&result).is_empty()) {
+                            (true, true) => ProjectStatus::Passed,
+                            (false, true) => ProjectStatus::Failed,
+                            (_, false) => ProjectStatus::Incomplete,
+                        };
+                        results.verified.extend(result);
+                        (status, files, after)
+                    }
+                    Err(error) => {
+                        results.lose(self.show(config), Gap::everything(&error));
+                        (ProjectStatus::Incomplete, 0, None)
+                    }
+                }
             } else {
-                results.complete = false;
+                let reason = "not analyzed, because a project that it references could not be analyzed";
+                results.lose(self.show(config), Gap::new(Check::ALL, Cause::Blocked, reason));
                 (ProjectStatus::Blocked, 0, None)
             };
             if let Some(after) = after {
@@ -201,7 +222,27 @@ impl Target {
             results.projects.push(Project { config: self.show(config), status, files, references });
         }
         self.check_destinations(&mut results);
-        Ok(results)
+        results
+    }
+
+    /// Checks one project.
+    ///
+    /// # Errors
+    /// When nothing is known about it. What went wrong after something was found is in the coverage.
+    fn verify_one(
+        &self,
+        engine: &mut dyn Engine,
+        mut request: VerifyRequest,
+        ledger: &mut Ledger,
+        results: &mut Results,
+    ) -> Result<Verified, BackendError> {
+        self.learn_own_errors(engine, &request.project, ledger, results)?;
+        request.ledger = ledger.clone();
+        let mut verified = engine.verify(request)?;
+        if let Err(error) = results.inputs.add(std::mem::take(&mut verified.inputs)) {
+            verified.give_up(Gap::everything(&error));
+        }
+        Ok(verified)
     }
 
     fn learn_own_errors(
@@ -222,8 +263,7 @@ impl Target {
             staging: PathBuf::new(),
             prefix: String::new(),
         };
-        let config = self.show(&project.config_file.to_string_lossy());
-        let verified = engine.verify(request).map_err(|error| error.in_project(&config))?;
+        let verified = engine.verify(request)?;
         if verified.analysis.coverage.truncated {
             return Err(BackendError::LimitExceeded("too many compiler errors to compare".to_owned()));
         }

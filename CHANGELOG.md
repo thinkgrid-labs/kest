@@ -8,10 +8,16 @@ The version of Kest and the version of its policy are separate. The policy chang
 Not released yet. This will be the first public release, after milestone M4. Policy 0.9, compiler tsrs 7.1.0 (TypeScript
 7.1.2).
 
+- Exit code 3 comes before 1. If a check did not finish, there is no verdict, also when other checks found violations.
+  That includes errors in the syntax or the settings, which keep later checks from running. The report still lists what was
+  found, also when the compiler crashes on another project, and names each check that did not finish. The policy is the same:
+  where every check finishes, nothing changes.
+- JSON report version 3: the new field `incomplete`, violations also when `status` is `error`, the project status
+  `incomplete`, and the three values of `role` for the security rules. [What a reader has to change](docs/ci.md#reports).
+- An approved type test is no longer called unused (EXC003) by a run that did not get to it.
 - Policy 0.9: two security rules. SEC001 reports input from an MCP tool, a Node.js HTTP request, an Express handler or a
   NestJS route that becomes part of a shell command. SEC002 reports TLS connections that do not check the certificate. The
   other rules report the same as before, and their fingerprints are the same. Update the fingerprint for `--expect-policy`.
-  In the JSON report, `role` has three new values.
 - Policy 0.8: PRM001 no longer reports a method that is passed as a handler without its object, as in `.catch(log.add)`.
   The report was wrong where the method checks `this` first, or was bound or replaced elsewhere. PRM001 also leaves out a
   handler that may never get to its `throw`, or that is never called. Update the fingerprint for `--expect-policy`, and remove

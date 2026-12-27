@@ -58,6 +58,17 @@ Code that is dangerous when someone means harm. For example:
 Kest will not become a general security scanner. A rule is added only if the source can prove the problem. Tools such as
 [CodeQL](https://codeql.github.com/) look for far more, and accept false alarms for it. Use one of them as well.
 
+Next, in this order:
+
+1. **Checks that check nothing.** Today any test of the input in front of the shell command silences SEC001, also one that
+   lets everything pass, such as `/./.test(host)`. This is the most important gap. The question is which checks provably
+   restrict the input and which provably do not. A check that Kest cannot judge will still count as a check.
+2. **Text from outside in a database query, and in code that is run**, such as `eval`. Only if real projects give enough
+   evidence.
+
+Neither is built. What Kest reports today has to stay as certain as it is: no warnings on suspicion, no general tracking of
+values through a program, and no new settings to turn something off.
+
 ### What a new rule has to show
 
 A rule in M3 or M4 is mandatory like all others, so a wrong one costs every user. Before it is added:

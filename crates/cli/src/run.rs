@@ -11,8 +11,8 @@ use kest_core::exceptions::{
 };
 use kest_core::policy::{self, Conclusion, ProjectResult};
 use kest_core::{
-    BackendError, BackendIdentity, CompilerBackend as _, Date, Diagnostic, LineIndex, OutputState, Report, Rule,
-    Severity, Status, render_human, sha256, sha256_list,
+    BackendIdentity, Cause, CompilerBackend as _, Date, Diagnostic, Gap, Incomplete, LineIndex, OutputState, Report,
+    Rule, Severity, Status, render_human, sha256, sha256_list,
 };
 
 use crate::args::{self, Args, Baseline, Command, Format, Options};
@@ -27,7 +27,8 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 const EXIT_VIOLATIONS: u8 = 1;
 pub(crate) const EXIT_USAGE: u8 = 2;
-/// The toolchain itself failed, so nothing is known about the project.
+/// A mandatory check did not finish, so there is no verdict. This comes before violations: what was found is reported, but
+/// nobody knows whether it is everything.
 pub(crate) const EXIT_NO_VERDICT: u8 = 3;
 
 /// Largest exceptions or baseline file read.
@@ -43,10 +44,9 @@ enum Stop {
     NoVerdict(String),
 }
 
-impl From<BackendError> for Stop {
-    fn from(error: BackendError) -> Self {
-        Self::NoVerdict(error.to_string())
-    }
+/// Something that belongs to no check went wrong.
+fn failure(reason: String) -> Incomplete {
+    Incomplete { project: None, gap: Gap::new([], Cause::Failed, reason) }
 }
 
 /// Runs the process's command line.
@@ -130,7 +130,8 @@ fn usage() -> String {
          --owner <who> --reason <text> --expires <YYYY-MM-DD>    write a first baseline\n\
          --shrink                                                remove what is fixed; never adds\n\
          \n\
-         Exit codes: 0 passed, 1 violations, 2 usage error, 3 no verdict (the toolchain failed)\n\
+         Exit codes: 0 passed, 1 violations, 2 usage error, 3 no verdict (a check did not finish; it can have found\n\
+         violations as well)\n\
          Guides: https://github.com/thinkgrid-labs/kest#documentation\n"
     )
 }
@@ -197,7 +198,14 @@ impl<'a> Run<'a> {
             return outcome;
         }
         // The sources may have changed since the last build, and nothing replaced its output.
-        let state = self.store().mark_stale().map_err(Stop::NoVerdict)?;
+        let state = match self.store().mark_stale() {
+            Ok(state) => state,
+            Err(reason) => {
+                let (mut report, _) = outcome?;
+                report.output.state = Some(OutputState::Stale);
+                return Ok((report.without_verdict([failure(reason)]), EXIT_NO_VERDICT));
+            }
+        };
         match outcome {
             Ok((mut report, code)) => {
                 report.output.state = state;
@@ -226,27 +234,37 @@ impl<'a> Run<'a> {
             .prefix(TOOL)
             .tempdir()
             .map_err(|error| Stop::NoVerdict(format!("cannot create a temporary directory: {error}")))?;
-        let mut results = target.verify(engine, &mut ledger, staging.path())?;
+        let mut results = target.verify(engine, &mut ledger, staging.path());
 
         let mut problems = self.files.loaded.problems.clone();
         problems.extend(self.files.unauthorized.iter().cloned());
         problems.append(&mut results.problems);
         let mut uncovered = Vec::new();
-        if results.complete {
+        // A check that did not run finds nothing, which does not make the approval of a test unused.
+        if results.missing.is_empty() && policy::incomplete_projects(&results.verified).is_empty() {
             problems.extend(self.unused_type_tests(&results));
         }
         // A project that could not be loaded has already failed, and which files it includes is not known.
         let loaded = |project: &ProjectResult| !project.analysis.coverage.completed.is_empty();
-        if results.complete && results.verified.iter().all(loaded) {
-            uncovered = self.uncovered(&results, &ledger, &mut problems)?;
+        if results.missing.is_empty() && results.verified.iter().all(loaded) {
+            match self.uncovered(&results, &ledger, &mut problems) {
+                Ok(files) => uncovered = files,
+                Err(reason) => results.missing.push(failure(reason)),
+            }
         }
-        let conclusion = policy::conclude(&results.verified, problems, &ledger, results.complete)?;
+        let missing = std::mem::take(&mut results.missing);
+        let conclusion = policy::conclude(&results.verified, problems, &ledger, missing);
         let mut report = self.report(&results, uncovered);
         match (self.command, conclusion) {
             (Command::Baseline(baseline), conclusion) => self.write_baseline(baseline, report, conclusion, &ledger),
-            (_, Conclusion { diagnostics, accepted, approval: None, .. }) => {
+            (_, Conclusion { diagnostics, accepted, incomplete, approval: None }) => {
                 report.expected_errors.clear();
-                Ok((report.with_results(diagnostics, accepted), EXIT_VIOLATIONS))
+                let report = report.with_results(diagnostics, accepted);
+                if incomplete.is_empty() {
+                    Ok((report, EXIT_VIOLATIONS))
+                } else {
+                    Ok((report.without_verdict(incomplete), EXIT_NO_VERDICT))
+                }
             }
             (_, Conclusion { diagnostics, accepted, approval: Some(approval), .. }) => {
                 let mut report = report.with_results(diagnostics, accepted);
@@ -327,10 +345,10 @@ impl<'a> Run<'a> {
         results: &Results,
         ledger: &Ledger,
         problems: &mut Vec<Diagnostic>,
-    ) -> Result<Vec<String>, Stop> {
+    ) -> Result<Vec<String>, String> {
         let coverage = || results.verified.iter().map(|project| &project.analysis.coverage);
         let covered: BTreeSet<&str> = coverage().flat_map(|one| &one.project_files).map(String::as_str).collect();
-        let mut files = coverage::uncovered(&self.base, &covered).map_err(Stop::NoVerdict)?;
+        let mut files = coverage::uncovered(&self.base, &covered)?;
         files.extend(coverage().flat_map(|one| &one.foreign_sources).cloned());
         files.sort();
         files.dedup();
@@ -372,13 +390,11 @@ impl<'a> Run<'a> {
         conclusion: Conclusion,
         ledger: &Ledger,
     ) -> Result<(Report, u8), Stop> {
-        let Conclusion { diagnostics, accepted, complete, .. } = conclusion;
+        let Conclusion { diagnostics, accepted, incomplete, .. } = conclusion;
         let path = PathBuf::from(&self.base).join(BASELINE_FILE);
-        if !complete {
+        if !incomplete.is_empty() {
             // Part of the violations is unknown, and a baseline without them would be useless.
-            let mut report = report.with_results(diagnostics, accepted);
-            report.error = Some("no baseline was written, because the project could not be checked completely".into());
-            return Ok((report, EXIT_VIOLATIONS));
+            return Ok((report.with_results(diagnostics, accepted).without_verdict(incomplete), EXIT_NO_VERDICT));
         }
         let (baseline, rest) = match action {
             Baseline::Create(terms) => {

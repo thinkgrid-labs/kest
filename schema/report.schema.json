@@ -1,11 +1,11 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "Report of `kest` check, build and baseline, version 2",
-  "description": "Printed by --format json. A consumer must check schemaVersion first, and must treat any status other than passed as a failure. Fields can be added without raising the version.",
+  "title": "Report of `kest` check, build and baseline, version 3",
+  "description": "Printed by --format json. A consumer must check schemaVersion first, and must treat any status other than passed as a failure. The version is raised when a field goes away or changes meaning, or when a field can have a value that was not allowed before. Fields can be added without raising it.",
   "type": "object",
-  "required": ["schemaVersion", "tool", "toolVersion", "backend", "policy", "command", "status", "strict", "error", "summary", "snapshot", "projects", "uncovered", "diagnostics", "accepted", "handledPromises", "expectedErrors", "output"],
+  "required": ["schemaVersion", "tool", "toolVersion", "backend", "policy", "command", "status", "strict", "error", "incomplete", "summary", "snapshot", "projects", "uncovered", "diagnostics", "accepted", "handledPromises", "expectedErrors", "output"],
   "properties": {
-    "schemaVersion": { "const": 2 },
+    "schemaVersion": { "const": 3 },
     "tool": { "type": "string" },
     "toolVersion": { "type": "string" },
     "backend": {
@@ -32,9 +32,27 @@
       }
     },
     "command": { "enum": ["check", "build", "baseline", null] },
-    "status": { "enum": ["passed", "migration", "failed", "error"], "description": "migration: passed only because of a baseline. error: no verdict, the project was not verified." },
+    "status": { "enum": ["passed", "migration", "failed", "error"], "description": "migration: passed only because of a baseline. failed: every check finished, and there are violations. error: no verdict, because a check did not finish or the command could not run; diagnostics has what was found, and there can be more." },
     "strict": { "type": "boolean", "description": "True only if the project passed and nothing was accepted by an exception or a baseline." },
-    "error": { "type": ["string", "null"] },
+    "error": { "type": ["string", "null"], "description": "Why there is no verdict. If parts of the analysis are missing, the first of them, in words." },
+    "incomplete": {
+      "type": "array",
+      "description": "Every part of the analysis that is missing. If there is one, status is error and the exit code is 3, whatever else was found.",
+      "items": {
+        "type": "object",
+        "required": ["project", "checks", "cause", "reason"],
+        "properties": {
+          "project": { "type": ["string", "null"], "description": "Config file of the project. Null for the run as a whole." },
+          "checks": {
+            "type": "array",
+            "description": "The checks that did not finish. Empty if all did and something else failed, such as writing the output.",
+            "items": { "enum": ["syntax", "types", "structure", "typeAware", "behavior", "security"] }
+          },
+          "cause": { "enum": ["errors", "blocked", "limit", "failed"], "description": "errors: errors in diagnostics have to be fixed first. blocked: a project that this one references could not be analyzed. limit: a limit was reached. failed: the toolchain failed, or files changed during the run." },
+          "reason": { "type": "string" }
+        }
+      }
+    },
     "summary": {
       "type": "object",
       "required": ["errors", "warnings", "excepted", "baselined"],
@@ -53,7 +71,7 @@
         "required": ["config", "status", "files", "references"],
         "properties": {
           "config": { "type": "string" },
-          "status": { "enum": ["passed", "failed", "blocked", "solution"] },
+          "status": { "enum": ["passed", "failed", "incomplete", "blocked", "solution"], "description": "failed: every check finished, and there are violations. incomplete: a check did not finish; there can be violations as well. blocked: not analyzed, because of a project that it references. solution: no sources of its own." },
           "files": { "type": "integer" },
           "references": { "type": "array", "items": { "type": "string" } }
         }

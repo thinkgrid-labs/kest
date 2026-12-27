@@ -44,7 +44,10 @@ const difference = (a, b) => [...a].filter((key) => !b.has(key));
 function check(config, cwd) {
   const { stdout } = run(ours, ["check", "-p", config, "--format", "json"], { cwd });
   const report = JSON.parse(stdout);
-  if (report.status === "error") throw new Error(`${config}: ${report.error}`);
+  // After an error in the syntax or the settings, the later checks do not run, as in `tsc`. The errors can be compared.
+  if (report.status === "error" && !(report.incomplete.length && report.incomplete.every(({ cause }) => cause === "errors"))) {
+    throw new Error(`${config}: ${report.error}`);
+  }
   if (report.diagnostics.some(({ code }) => code === "CFG001")) throw new Error(`${config}: extend locked.json`);
   return report;
 }

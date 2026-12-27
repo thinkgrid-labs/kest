@@ -122,9 +122,14 @@ write to that copy.
 | Code | Meaning | In CI |
 |---|---|---|
 | 0 | Passed. With `--migration` this can include baseline entries; read `strict` in the JSON report | Pass |
-| 1 | Violations | Fail |
+| 1 | Every check finished, and there are violations | Fail |
 | 2 | Wrong options | Fail |
-| 3 | No verdict: crash, limit reached, unreadable file, file changed during the run | Fail. Never treat it as a pass |
+| 3 | No verdict: a check did not finish. A crash, a limit, an unreadable file, a file that changed during the run, or errors that keep later checks from running | Fail. Never treat it as a pass |
+
+**3 comes before 1.** If one check finds violations and another does not finish, the code is 3. The report still lists every
+violation that was found, and `incomplete` names each check that did not finish, its project and the reason. An error in
+the syntax or in the settings is the usual case: as in `tsc`, the later checks do not run until it is fixed, so nobody knows
+what they would find. Nothing is written and no baseline is made without a verdict.
 
 Never add `|| true` or `continue-on-error` to this step.
 
@@ -143,5 +148,19 @@ a container with a limit of its own.
 ## Reports
 
 `--format json` prints a report described by [report.schema.json](../schema/report.schema.json). The same input gives the
-same bytes. `schemaVersion` changes when a field changes meaning or goes away. Treat file names and messages in it as
-data: they can contain text from the checked code.
+same bytes. Treat file names and messages in it as data: they can contain text from the checked code.
+
+Read `schemaVersion` first. It is raised when a field goes away or changes meaning, and when a field can have a value that
+was not allowed before, because a reader that checks against the schema would refuse such a report. New fields do not raise
+it. So a reader should accept fields that it does not know.
+
+| Version | What changed | What a reader has to do |
+|---|---|---|
+| 3 | With `"status": "error"`, `diagnostics` and `summary` hold what was found. Before, they were empty, and a run with violations and an unfinished check was `"failed"` | Decide by `status`. Do not take `"error"` for "nothing was found" |
+| | New field `incomplete`: each part of the analysis that is missing, with `project`, `checks`, `cause` and `reason` | Show it. `cause` says whether to fix errors, raise a limit or look at the toolchain |
+| | `projects[].status` can be `"incomplete"` | Treat it like `"failed"` |
+| | `related[].role` can be `comesFromHere`, `passesHere` and `turnedOffHere`, for SEC001 and SEC002 | Accept them. The first builds with these rules still said version 2 |
+| 2 | The version before the security rules | |
+
+The version of the policy and its fingerprint are separate from this. They say which rules were applied, not how the report
+looks or which exit code follows.

@@ -17,8 +17,8 @@ use kest_backend_tsrs::{TsrsBackend, process_memory};
 use kest_core::exceptions::Ledger;
 use kest_core::policy::{self, LOCKED_FLAGS};
 use kest_core::{
-    Analysis, Artifact, BackendError, CompilerBackend, Description, Input, Mode, Mount, ProjectRequest,
-    ProvisionalDeclaration, Verdict, sha256,
+    Analysis, Artifact, BackendError, CompilerBackend, Description, Gap, Input, Mode, Mount, ProjectRequest,
+    ProvisionalDeclaration, Session, Verdict, sha256,
 };
 use serde::{Deserialize, Serialize};
 
@@ -77,6 +77,16 @@ pub(crate) struct Verified {
     pub(crate) declarations: Option<Vec<Mount>>,
 }
 
+impl Verified {
+    /// Takes back that the project passed, and what was generated from it. What was found stays.
+    pub(crate) fn give_up(&mut self, gap: Gap) {
+        self.analysis.coverage.unfinished.push(gap);
+        self.passed = false;
+        self.artifacts.clear();
+        self.declarations = None;
+    }
+}
+
 /// Answers one request. A panic in the compiler is a missing verdict, and nothing it touched is used afterwards.
 pub(crate) fn handle(backend: &dyn CompilerBackend, request: &Request) -> Response {
     let answer = catch_unwind(AssertUnwindSafe(|| match request {
@@ -90,36 +100,47 @@ pub(crate) fn handle(backend: &dyn CompilerBackend, request: &Request) -> Respon
 
 fn verify(backend: &dyn CompilerBackend, request: &VerifyRequest) -> Result<Verified, BackendError> {
     let mut session = backend.open(&request.project, LOCKED_FLAGS)?;
-    let analysis = session.analyze()?;
-    let mut verified = Verified::default();
-    if request.project.mode == Mode::Enforced {
-        let staging = Staging::new(&request.staging, &request.prefix);
-        match policy::evaluate(&analysis, &request.ledger)? {
-            Verdict::Passed(approval) => {
-                verified.passed = true;
-                if request.build {
-                    session.emit(&approval, &|Artifact { path, text }| staging.add(path, text))?;
-                    verified.artifacts = staging.finish();
-                    if verified.artifacts.is_empty() && !analysis.coverage.project_files.is_empty() {
-                        return Err(BackendError::Failed("emit: the compiler produced no output".to_owned()));
-                    }
-                    verified.declarations = Some(verified.artifacts.clone());
-                } else if request.has_dependents {
-                    session.declare(&|ProvisionalDeclaration { path, text }| staging.add(path, text))?;
-                    verified.declarations = Some(staging.finish());
+    let mut verified = Verified { analysis: session.analyze()?, ..Verified::default() };
+    if request.project.mode == Mode::Enforced
+        && let Err(error) = generate(&mut *session, request, &mut verified)
+    {
+        verified.give_up(Gap::new([], error.cause(), error.to_string()));
+    }
+    match session.inputs() {
+        Ok(inputs) => verified.inputs = inputs,
+        // There is no single version of the sources that any check could speak for.
+        Err(error) => verified.give_up(Gap::everything(&error)),
+    }
+    Ok(verified)
+}
+
+/// Judges the project, and generates what the verdict allows.
+fn generate(session: &mut dyn Session, request: &VerifyRequest, verified: &mut Verified) -> Result<(), BackendError> {
+    let staging = Staging::new(&request.staging, &request.prefix);
+    match policy::evaluate(&verified.analysis, &request.ledger) {
+        Verdict::Passed(approval) => {
+            verified.passed = true;
+            if request.build {
+                session.emit(&approval, &|Artifact { path, text }| staging.add(path, text))?;
+                verified.artifacts = staging.finish();
+                if verified.artifacts.is_empty() && !verified.analysis.coverage.project_files.is_empty() {
+                    return Err(BackendError::Failed("emit: the compiler produced no output".to_owned()));
                 }
+                verified.declarations = Some(verified.artifacts.clone());
+            } else if request.has_dependents {
+                session.declare(&|ProvisionalDeclaration { path, text }| staging.add(path, text))?;
+                verified.declarations = Some(staging.finish());
             }
-            Verdict::Failed => {
-                // The run has failed. Declarations only let the projects that need them be checked too.
-                let mut declare = || session.declare(&|ProvisionalDeclaration { path, text }| staging.add(path, text));
-                if request.has_dependents && analysis_reached_types(&analysis) && declare().is_ok() {
-                    verified.declarations = Some(staging.finish());
-                }
+        }
+        Verdict::Failed | Verdict::Incomplete => {
+            // The run cannot pass any more. Declarations only let the projects that need them be checked too.
+            let mut declare = || session.declare(&|ProvisionalDeclaration { path, text }| staging.add(path, text));
+            if request.has_dependents && analysis_reached_types(&verified.analysis) && declare().is_ok() {
+                verified.declarations = Some(staging.finish());
             }
         }
     }
-    verified.inputs = session.inputs()?;
-    Ok(Verified { analysis, ..verified })
+    Ok(())
 }
 
 fn analysis_reached_types(analysis: &Analysis) -> bool {
