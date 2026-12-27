@@ -44,6 +44,13 @@ same.
 
 **A setting is ignored (CFG001).** It would weaken a rule. Remove it.
 
+**SEC001 although the input is checked.** The check has to be in sight: on the same value, before the command, and on
+the same way through the function. If it is in a library, or in a function that returns the checked text, compare the value
+with a fixed list right before the command. Better, start the program [without a shell](rules.md#sec001-input-that-reaches-a-shell).
+
+**SEC002 in a test.** Pass the test certificate as `ca`. If that is not possible, accept the line; see
+[adopting](adopting.md#security-rules).
+
 **COV001 for a file I do not want to check.** Delete it, move it out of the project, or accept it in
 `strict-exceptions.json`. See [what is looked at](rules.md#source-that-nothing-checks).
 
@@ -64,6 +71,7 @@ same.
 |---|---|
 | Time limit | Raise `--timeout`, in seconds. The default is 600 |
 | A function is too large to follow its promises | Split the function that the message names. No option raises this limit |
+| The file is too large or too deeply nested to follow the values in it | Split the file that the message names, or move the code that starts programs or opens connections to a file of its own. No option raises this limit |
 | Memory limit | Raise `--memory`, in MiB for each project. The default is 4096. Splitting a project with references lowers it |
 | The built-in policy is not the expected one | Kest was updated, or another version is installed. Compare `kest --version`, then update `--expect-policy` or install the right version |
 | A file changed during the run | Something writes to the project, such as a watcher or a formatter. Run again |

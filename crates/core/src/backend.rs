@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use crate::diagnostic::{Location, Related};
+use crate::diagnostic::{Location, Related, Role};
 use crate::policy::{EmitApproval, LockedFlag};
 
 /// Most findings kept for one project. Beyond it the result is marked as cut short and can never pass.
@@ -110,11 +110,14 @@ pub enum Check {
     TypeAware,
     /// Rules that need the order in which a function runs.
     Behavior,
+    /// Rules that follow values to the operations that they can harm.
+    Security,
 }
 
 impl Check {
     /// Every check; all are mandatory.
-    pub const ALL: [Self; 5] = [Self::Syntax, Self::Types, Self::Structure, Self::TypeAware, Self::Behavior];
+    pub const ALL: [Self; 6] =
+        [Self::Syntax, Self::Types, Self::Structure, Self::TypeAware, Self::Behavior, Self::Security];
 }
 
 /// What a backend actually analyzed. A passing verdict requires all of it.
@@ -143,7 +146,9 @@ pub struct Finding {
     pub kind: FindingKind,
     /// What is wrong here, in one sentence.
     pub message: String,
-    /// Digest of the source line, from [`crate::LineIndex::context`]; empty when there is none.
+    /// Digest of the source line, from [`crate::LineIndex::context`]; empty when there is none. For a security rule also of
+    /// everything that makes this operation unsafe, such as the inputs that reach it, so that accepting one input does not
+    /// accept another.
     pub context: String,
     /// For a promise nobody waits for: the functions of installed packages that return the promises. Empty if even one
     /// promise comes from anywhere else, or if it is not certain what made it or what the function was called with.
@@ -205,12 +210,17 @@ impl Finding {
     }
 }
 
-/// Sorts `related`, removes repeats and keeps the first [`MAX_RELATED`]. Returns how many were left out.
+/// Sorts `related`, removes repeats and keeps the first [`MAX_RELATED`]. Returns how many were left out. Where an input
+/// comes from is kept before the places that it passes.
 pub(crate) fn keep_first(related: &mut Vec<Related>) -> usize {
     related.sort();
     related.dedup();
     let more = related.len().saturating_sub(MAX_RELATED);
-    related.truncate(MAX_RELATED);
+    if more > 0 {
+        related.sort_by_key(|one| one.role == Role::PassesHere);
+        related.truncate(MAX_RELATED);
+        related.sort();
+    }
     more
 }
 
@@ -246,6 +256,10 @@ pub enum FindingKind {
     UnguardedPromise,
     /// A promise returned past the `catch` or `finally` around it.
     EscapingPromise,
+    /// Input from outside the program in a command line that a shell reads.
+    ShellInjection,
+    /// A connection that accepts any certificate.
+    UnverifiedTls,
     /// An error from the compiler, by its TypeScript code.
     Compiler(u32),
     /// A setting that contradicts a locked flag and was overridden.

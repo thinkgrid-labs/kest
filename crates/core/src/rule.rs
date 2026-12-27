@@ -60,6 +60,10 @@ pub enum Rule {
     UnauthorizedException,
     /// A type test that does not hold.
     TypeTest,
+    /// Input from outside the program in a command line that a shell reads.
+    ShellInjection,
+    /// A connection that accepts any certificate.
+    UnverifiedTls,
 }
 
 /// Which mechanism may accept a violation of a rule.
@@ -76,7 +80,7 @@ pub enum Acceptance {
 
 impl Rule {
     /// Every rule, in code order within each family.
-    pub const ALL: [Self; 26] = [
+    pub const ALL: [Self; 28] = [
         Self::ExplicitAny,
         Self::ImplicitAny,
         Self::UnsafeAny,
@@ -103,6 +107,8 @@ impl Rule {
         Self::UnusedException,
         Self::UnauthorizedException,
         Self::TypeTest,
+        Self::ShellInjection,
+        Self::UnverifiedTls,
     ];
 
     /// The rule with a stable code.
@@ -125,6 +131,8 @@ impl Rule {
             | Self::MisusedPromise
             | Self::UnguardedPromise
             | Self::EscapingPromise
+            | Self::ShellInjection
+            | Self::UnverifiedTls
             | Self::UncoveredSource => Acceptance::Exception,
             Self::ImplicitAny
             | Self::NullSafety
@@ -175,6 +183,8 @@ impl Rule {
             Self::UnusedException => "EXC003",
             Self::UnauthorizedException => "EXC004",
             Self::TypeTest => "TST001",
+            Self::ShellInjection => "SEC001",
+            Self::UnverifiedTls => "SEC002",
         }
     }
 
@@ -208,6 +218,8 @@ impl Rule {
             Self::UnusedException => "unused-exception",
             Self::UnauthorizedException => "unauthorized-exception",
             Self::TypeTest => "type-test",
+            Self::ShellInjection => "shell-injection",
+            Self::UnverifiedTls => "unverified-tls",
         }
     }
 
@@ -292,6 +304,14 @@ impl Rule {
             Self::TypeTest => {
                 "A type test proves that wrong code is rejected. It proves nothing when the expected error is missing."
             }
+            Self::ShellInjection => {
+                "Input from outside the program becomes part of a command line that a shell reads. Characters such as `;`, \
+                 `|` or `$(...)` in it start other commands, with the rights of this program."
+            }
+            Self::UnverifiedTls => {
+                "The connection accepts any certificate. It is still encrypted, but not known to reach the right server, so \
+                 someone on the network can read and change what is sent."
+            }
         }
     }
 
@@ -366,6 +386,16 @@ impl Rule {
                 "Write the code TypeScript reports, as in `// @ts-expect-error TS2345`, directly above the wrong line, \
                  or delete the test."
             }
+            Self::ShellInjection => {
+                "Start the program without a shell: `execFile` or `spawn` with a list of arguments, and without the `shell` \
+                 option. Put `--` before an argument that could begin with `-`. Where a shell is needed, accept only values \
+                 from a fixed list, and check them before the command is built. Quotes around the input do not help."
+            }
+            Self::UnverifiedTls => {
+                "Remove the setting. To reach a server with a certificate of your own, pass the certificate of its authority \
+                 as `ca`, or name its file in `NODE_EXTRA_CA_CERTS`. If one connection of a test needs it, ask for an \
+                 exception for that place."
+            }
         }
     }
 
@@ -428,6 +458,17 @@ impl Rule {
             Self::TypeTest => {
                 ("// @ts-expect-error\nparse(42);", "// @ts-expect-error TS2345: only text can be parsed\nparse(42);")
             }
+            Self::ShellInjection => (
+                "server.tool(\"ping\", { host: z.string() }, async ({ host }) => {\n  const { stdout } = await \
+                 execAsync(`ping -c 1 ${host}`);\n  return { content: [{ type: \"text\", text: stdout }] };\n});",
+                "server.tool(\"ping\", { host: z.string() }, async ({ host }) => {\n  const { stdout } = await \
+                 execFileAsync(\"ping\", [\"-c\", \"1\", \"--\", host]);\n  return { content: [{ type: \"text\", text: stdout \
+                 }] };\n});",
+            ),
+            Self::UnverifiedTls => (
+                "https.get({ host, rejectUnauthorized: false }, read);",
+                "https.get({ host, ca: await readFile(\"company-ca.pem\") }, read);",
+            ),
             Self::FileSuppression
             | Self::UnreachableCode
             | Self::CompilerError

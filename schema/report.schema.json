@@ -74,20 +74,20 @@
           "explanation": { "type": "string" },
           "remediation": { "type": "string" },
           "compilerCode": { "type": ["string", "null"] },
-          "fingerprint": { "type": "string" },
+          "fingerprint": { "type": "string", "description": "Identifies the violation within its file. It depends on the rule, the compiler code and the text of the line, not on the line number. For a security rule (`SEC…`) it also depends on what makes the operation unsafe, such as the inputs that reach it." },
           "unresolved": { "type": "boolean", "description": "Whether this is about a type that the compiler could not resolve. If compiler errors stand as well, it probably goes away with them, so fix those first." },
           "related": {
             "type": "array",
             "maxItems": 4,
-            "description": "Further places that explain the violation, by position. They are not part of the fingerprint.",
+            "description": "Further places that explain the violation, by position. The places are not part of the fingerprint.",
             "items": {
               "type": "object",
               "required": ["location", "role"],
               "properties": {
                 "location": { "$ref": "#/$defs/location" },
                 "role": {
-                  "enum": ["waitsHere", "droppedHere", "overwrittenHere", "notCaughtHere", "notAwaitedHere"],
-                  "description": "What happens there: the function waits for something else while the promise has no handler; the promise goes out of reach without a handler; another value takes its place; this `catch` does not run if the promise is rejected; this `finally` does not wait for the promise."
+                  "enum": ["waitsHere", "droppedHere", "overwrittenHere", "notCaughtHere", "notAwaitedHere", "comesFromHere", "passesHere", "turnedOffHere"],
+                  "description": "What happens there: the function waits for something else while the promise has no handler; the promise goes out of reach without a handler; another value takes its place; this `catch` does not run if the promise is rejected; this `finally` does not wait for the promise; the input from outside enters the program; the input is passed on; the check of the certificate is turned off."
                 }
               }
             }

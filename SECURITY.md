@@ -23,8 +23,10 @@ A rule that misses a pattern, or reports correct code, is an ordinary [issue](ht
 
 ## What Kest does not do
 
-A passing check does not mean that a program is correct or secure. Kest has no security rules yet; see the
-[roadmap](docs/roadmap.md). It cannot protect a check that the author of the code can remove or replace; see
+A passing check does not mean that a program is correct or secure. Kest has two [security rules](docs/rules.md#security):
+input from outside that reaches a shell (SEC001), and connections that accept any certificate (SEC002). They report what
+the source proves and stay silent about everything else, so they do not replace a security scanner such as
+[CodeQL](https://codeql.github.com/), a check of dependencies for known vulnerabilities, or a review. Kest cannot protect a check that the author of the code can remove or replace; see
 [where the trust is](docs/ci.md#where-the-trust-is).
 
 ## How releases are made

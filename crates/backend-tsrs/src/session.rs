@@ -21,6 +21,7 @@ use tsrs_vfs::{FS, bundled, osvfs};
 use crate::facts::{self, Examined, Expectation, FileFacts};
 use crate::files::{self, Overlay, Snapshot};
 use crate::options;
+use crate::security::Project;
 
 /// A loaded project. tsrs allocates programs for the life of the process, so a process loads one and exits: nothing is
 /// freed early and no `unsafe` is needed to free it.
@@ -179,9 +180,10 @@ impl TsrsSession {
         }
         let mut all = Examined::default();
         for one in examined.into_values() {
-            let Examined { findings, unfinished } = one.map_err(BackendError::Failed)?;
+            let Examined { findings, unfinished, unsure } = one.map_err(BackendError::Failed)?;
             all.findings.extend(findings);
             all.unfinished.extend(unfinished);
+            all.unsure.extend(unsure);
         }
         Ok(all)
     }
@@ -217,13 +219,14 @@ impl TsrsSession {
         Ok(())
     }
 
-    /// Returns the functions that were too large to walk through.
+    /// Returns the functions that were too large to walk through, and the files that were too large for the security
+    /// rules.
     fn check_types(
         &mut self,
         program: &'static Program,
         context: &Context,
         files: &[P<SourceFile>],
-    ) -> Result<Vec<String>, BackendError> {
+    ) -> Result<(Vec<String>, Vec<String>), BackendError> {
         let working_directory = self.working_directory.clone();
         // Every file is checked before any rule runs: a rule's type query could otherwise meet an error first and
         // leave it without a location.
@@ -235,13 +238,14 @@ impl TsrsSession {
         }
 
         let rules = facts::type_aware_rules().map_err(BackendError::Failed)?;
+        let project = Project::new(files);
         let found = Self::on_checkers(program, files, |checker, file| {
-            FileFacts::new(file, &working_directory).type_aware(program, checker, &rules)
+            FileFacts::new(file, &working_directory).type_aware(program, checker, &rules, &project)
         })?;
         self.findings.extend(found.findings);
         // Errors found while the rules ran, such as missing global types.
         self.report(&program.get_global_diagnostics(context))?;
-        Ok(found.unfinished)
+        Ok((found.unfinished, found.unsure))
     }
 
     /// Sources that a project file imports and nothing checks.
@@ -428,13 +432,18 @@ impl TsrsSession {
             broken |= self.report(&program.get_global_diagnostics(&context))?;
         }
         if !broken {
-            coverage.unfinished = self.check_types(program, &context, &files)?;
+            let (unfinished, unsure) = self.check_types(program, &context, &files)?;
             self.check_type_test_imports(program, &files);
             coverage.completed.insert(Check::Types);
             coverage.completed.insert(Check::TypeAware);
-            if coverage.unfinished.is_empty() {
+            if unfinished.is_empty() {
                 coverage.completed.insert(Check::Behavior);
             }
+            if unsure.is_empty() {
+                coverage.completed.insert(Check::Security);
+            }
+            coverage.unfinished = unfinished;
+            coverage.unfinished.extend(unsure);
             analysis.expected_errors = facts::settle_expectations(&mut self.findings, expectations);
         }
         Ok(())

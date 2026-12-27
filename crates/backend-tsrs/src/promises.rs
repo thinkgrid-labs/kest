@@ -9,6 +9,7 @@
 //! steps deep; there is no analysis of what values flow where.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use kest_core::LibraryFunction;
 use tsrs_ast::{Kind, Node, Symbol, SymbolFlags};
@@ -34,9 +35,10 @@ struct Package {
     version: String,
 }
 
-/// The packages looked up so far, by directory. Absent if a directory holds no package under its own name.
-#[derive(Default)]
-pub(crate) struct Packages(BTreeMap<String, Option<Package>>);
+/// The packages looked up so far, by directory. Absent if a directory holds no package under its own name. Copies share
+/// what they know: the answer is the same whoever asks first.
+#[derive(Clone, Default)]
+pub(crate) struct Packages(Arc<Mutex<BTreeMap<String, Option<Package>>>>);
 
 impl Packages {
     /// The functions that return every promise `diagnostic` is about, which was reported while a rule visited `node`.
@@ -288,13 +290,37 @@ impl Packages {
     fn package(&mut self, declaration: P<Node>, program: &'static Program) -> Option<Package> {
         let file = tsrs_ast::get_source_file_of_node(declaration).filter(|&file| is_installed(program, file))?;
         let (directory, name) = package_directory(file.file_name())?;
-        if let Some(known) = self.0.get(directory) {
+        self.package_at(directory, name, program)
+    }
+
+    /// The package called `name` in `directory`.
+    fn package_at(&self, directory: &str, name: &str, program: &'static Program) -> Option<Package> {
+        // Nothing can fail while the lock is held, so what is in it is complete.
+        if let Some(known) = self.0.lock().unwrap_or_else(PoisonError::into_inner).get(directory) {
             return known.clone();
         }
         let manifest = program.host().fs().read_file(&format!("{directory}/package.json"));
         let package = manifest.and_then(|manifest| read_manifest(&manifest)).filter(|package| package.name == name);
-        self.0.insert(directory.to_owned(), package.clone());
+        let mut known = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        known.insert(directory.to_owned(), package.clone());
         package
+    }
+
+    /// The name and the major version of the package that runs where `file` is used. For a file of `@types`, that is the
+    /// package it describes.
+    pub(crate) fn library(&mut self, file: &'static str, program: &'static Program) -> Option<(&'static str, u32)> {
+        let (directory, name) = package_directory(file)?;
+        let major = |package: &Package| package.version.split('.').next()?.parse().ok();
+        let described = name.strip_prefix("@types/");
+        if let Some(described) = described
+            && let Some(folder) = directory.strip_suffix(name)
+            && let Some(package) = self.package_at(&format!("{folder}{described}"), described, program)
+        {
+            return Some((described, major(&package)?));
+        }
+        // Types have the major version of what they describe.
+        let package = self.package_at(directory, name, program)?;
+        Some((described.unwrap_or(name), major(&package)?))
     }
 }
 
@@ -479,6 +505,18 @@ pub(crate) fn symbol_of(value: P<Node>, context: &mut RuleContext<'_>) -> Option
         symbol = context.checker.get_aliased_symbol(symbol);
     }
     Some(symbol)
+}
+
+/// Whether `symbol` belongs to the language, the browser or Node.js.
+pub(crate) fn is_from_platform(symbol: P<Symbol>, program: &'static Program) -> bool {
+    let declarations = symbol.declarations();
+    !declarations.is_empty()
+        && declarations.iter().all(|&declaration| {
+            tsrs_ast::get_source_file_of_node(declaration).is_some_and(|file| {
+                program.is_source_file_default_library(file.path())
+                    || package_directory(file.file_name()).is_some_and(|(_, name)| name == "@types/node")
+            })
+        })
 }
 
 /// The name of `declaration`, behind the names of the declarations around it: `Client.refetch` for a method. None if

@@ -1,0 +1,1 @@
+{ "name": "@modelcontextprotocol/sdk", "version": "1.20.0", "type": "module", "exports": { "./*.js": { "types": "./*.d.ts" } } }
