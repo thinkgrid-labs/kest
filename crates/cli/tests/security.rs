@@ -385,7 +385,8 @@ fn an_incomplete_check_is_no_verdict() {
         let before = files(&directory);
         let (code, found) = report(&directory, &["build"]);
         assert_eq!((code, &found["status"]), (3, &json!("error")), "{found:#}");
-        assert!(found["error"].as_str().unwrap().contains("`src/index.ts` is too large"), "{found:#}");
+        let reason = "`src/index.ts` is too large or too deeply nested to follow the values in it";
+        assert!(found["error"].as_str().unwrap().ends_with(&format!(": {reason}")), "{found:#}");
         assert_eq!(files(&directory), before);
     }
 }

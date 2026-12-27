@@ -97,7 +97,7 @@ The limits are part of the policy and no option changes them:
 
 | | |
 |---|---|
-| Steps for one file | 2,000,000. In 35 real projects, the most was 333,804 |
+| Steps for one file | 2,000,000. In 35 real projects, the most was 281,887 |
 | Calls of project functions in a row | 2 |
 | Ways in which a value can be made, and parts of each | 24 and 48 |
 | Nesting | 10,000 |

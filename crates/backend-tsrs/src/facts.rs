@@ -323,8 +323,6 @@ impl FileFacts<'_> {
         for finding in &mut findings {
             finding.unresolved = is_about_unresolved(&finding.message);
         }
-        let unsure =
-            unsure.map(|name| format!("`{name}` is too large or too deeply nested to follow the values in it"));
         Ok(Examined { findings, unfinished, unsure: unsure.into_iter().collect() })
     }
 
