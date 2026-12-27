@@ -8,7 +8,9 @@ use tsrs_ast::{Kind, Node, SourceFile};
 use tsrs_core::P;
 
 use super::inside;
+use super::trace::{ByName, Named, named, sorted};
 use crate::behavior::{bare, below};
+use crate::promises::Packages;
 
 /// The functions of `child_process` that can start a shell.
 pub(super) const COMMANDS: [&str; 6] = ["exec", "execSync", "spawn", "spawnSync", "execFile", "execFileSync"];
@@ -29,15 +31,17 @@ pub(crate) struct Project {
     /// connection can be made in another file than that.
     connections: HashSet<&'static str>,
     index: OnceLock<Index>,
+    /// Shared by all files, so that no manifest is read for each of them.
+    pub(crate) packages: Packages,
 }
 
 /// Calls by name. Only syntax: what a name stands for is looked up where it matters.
 #[derive(Default)]
 pub(super) struct Index {
     /// `f()`, `a.f()` and `new f()`, by `f`.
-    calls: HashMap<&'static str, Vec<P<Node>>>,
+    calls: ByName,
     /// Calls that `f` or `a.f` is handed to, by `f`.
-    handed: HashMap<&'static str, Vec<P<Node>>>,
+    handed: ByName,
     /// Other names that a name is imported or exported under. The name of a default export is `default`.
     aliases: HashMap<&'static str, Vec<&'static str>>,
     /// Names of the classes that others extend.
@@ -63,9 +67,11 @@ impl Index {
         for file in files {
             below(file.as_node(), &mut |node| {
                 index.add(node);
-                true
+                holds_code(node)
             });
         }
+        index.calls = sorted(index.calls);
+        index.handed = sorted(index.handed);
         index
     }
 
@@ -73,10 +79,10 @@ impl Index {
         match node.kind() {
             Kind::CallExpression | Kind::NewExpression => {
                 if let Some(name) = inside(node).and_then(last_name) {
-                    self.calls.entry(name).or_default().push(node);
+                    self.calls.push((name, node));
                 }
                 for name in node.arguments().iter().filter_map(|&argument| last_name(argument)) {
-                    self.handed.entry(name).or_default().push(node);
+                    self.handed.push((name, node));
                 }
             }
             Kind::ImportSpecifier | Kind::ExportSpecifier => {
@@ -103,12 +109,12 @@ impl Index {
         }
     }
 
-    pub(super) fn calls(&self, name: &str) -> &[P<Node>] {
-        self.calls.get(name).map_or(&[], Vec::as_slice)
+    pub(super) fn calls(&self, name: &str) -> &[Named] {
+        named(&self.calls, name)
     }
 
-    pub(super) fn handed(&self, name: &str) -> &[P<Node>] {
-        self.handed.get(name).map_or(&[], Vec::as_slice)
+    pub(super) fn handed(&self, name: &str) -> &[Named] {
+        named(&self.handed, name)
     }
 
     pub(super) fn aliases(&self, name: &str) -> &[&'static str] {
@@ -139,7 +145,7 @@ impl Project {
             connections.extend(CONNECTIONS);
             add_names(files, &["https", "nodemailer"], &mut connections);
         }
-        Self { files: files.to_vec(), commands, connections, index: OnceLock::new() }
+        Self { files: files.to_vec(), commands, connections, index: OnceLock::new(), packages: Packages::default() }
     }
 
     /// Reads all files once, the first time that somebody asks.
@@ -170,16 +176,43 @@ fn rename(file: P<SourceFile>, commands: &mut HashSet<&'static str>) {
 /// imports them from there.
 fn add_names(files: &[P<SourceFile>], modules: &[&str], names: &mut HashSet<&'static str>) {
     for file in files.iter().filter(|file| modules.iter().any(|module| file.text().contains(module))) {
+        let mut givers = Vec::new();
+        below(file.as_node(), &mut |node| {
+            if gives_a_name(node) {
+                givers.push(node);
+            }
+            holds_code(node)
+        });
         // Twice, because a name can be used above the place that gives it.
         for _ in 0..2 {
-            below(file.as_node(), &mut |node| {
-                names.extend(renamed(node, names));
-                true
-            });
+            for &giver in &givers {
+                names.extend(renamed(giver, names));
+            }
         }
     }
     for file in files {
         rename(*file, names);
+    }
+}
+
+/// Whether there can be calls or names of functions in `node`. A type has none, except the one after `extends`. Half of
+/// all nodes are names, which have nothing in them.
+fn holds_code(node: P<Node>) -> bool {
+    node.kind() != Kind::Identifier
+        && (!tsrs_ast::is_type_node(node) || node.kind() == Kind::ExpressionWithTypeArguments)
+}
+
+/// Whether [`renamed`] can say anything about `node`.
+fn gives_a_name(node: P<Node>) -> bool {
+    match node.kind() {
+        Kind::ImportSpecifier
+        | Kind::ExportSpecifier
+        | Kind::BindingElement
+        | Kind::VariableDeclaration
+        | Kind::PropertyDeclaration
+        | Kind::PropertyAssignment => true,
+        Kind::BinaryExpression => tsrs_ast::is_assignment_operator(node.as_binary_expression().operator_token.kind()),
+        _ => false,
     }
 }
 

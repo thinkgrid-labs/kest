@@ -9,7 +9,9 @@ use tsrs_ast::{Kind, ModifierFlags, Node, SymbolFlags};
 use tsrs_core::P;
 
 use super::project::last_name;
-use super::trace::{Argument, Scope, Tracer, argument, core, is_access, is_library, key, returned};
+use super::trace::{
+    Argument, ByName, Scope, Tracer, argument, core, is_access, is_library, key, named, returned, sorted,
+};
 use super::{MAX_CALLS, inside};
 use crate::behavior::{bare, below};
 
@@ -387,6 +389,31 @@ impl Tracer<'_, '_> {
         }
     }
 
+    /// What the code of `class` assigns to the fields of `this`.
+    fn assigned_in(&mut self, class: P<Node>) -> Rc<ByName> {
+        if let Some(known) = self.assigned.get(&class) {
+            return Rc::clone(known);
+        }
+        let (mut nodes, mut assigned) = (0_usize, ByName::new());
+        below(class, &mut |node| {
+            nodes = nodes.saturating_add(1);
+            if node.kind() == Kind::BinaryExpression {
+                let assignment = node.as_binary_expression();
+                let target = bare(assignment.left);
+                let is_this =
+                    is_access(target) && inside(target).is_some_and(|object| bare(object).kind() == Kind::ThisKeyword);
+                if is_this && tsrs_ast::is_assignment_operator(assignment.operator_token.kind()) {
+                    assigned.push((key(target), assignment.right()));
+                }
+            }
+            true
+        });
+        self.spend(nodes.checked_div(16).unwrap_or(nodes));
+        let assigned = Rc::new(sorted(assigned));
+        self.assigned.insert(class, Rc::clone(&assigned));
+        assigned
+    }
+
     /// The field or method `name` of an object of `class`, if only one place gives it a value.
     fn field(&mut self, class: P<Node>, name: &'static str) -> Option<Thing> {
         let mut values = Vec::new();
@@ -408,22 +435,8 @@ impl Tracer<'_, '_> {
                 _ => {}
             }
         }
-        let mut nodes = 0_usize;
-        below(class, &mut |node| {
-            nodes = nodes.saturating_add(1);
-            if node.kind() == Kind::BinaryExpression {
-                let assignment = node.as_binary_expression();
-                let target = bare(assignment.left);
-                let is_this = is_access(target)
-                    && key(target) == name
-                    && inside(target).is_some_and(|object| bare(object).kind() == Kind::ThisKeyword);
-                if is_this && tsrs_ast::is_assignment_operator(assignment.operator_token.kind()) {
-                    values.push(assignment.right());
-                }
-            }
-            true
-        });
-        self.spend(nodes.checked_div(16).unwrap_or(nodes));
+        let assigned = self.assigned_in(class);
+        values.extend(named(&assigned, name).iter().map(|&(_, value)| value));
         match values[..] {
             [] => {
                 let base = inside(tsrs_ast::get_class_extends_heritage_element(class)?)?;
@@ -472,7 +485,7 @@ impl Tracer<'_, '_> {
         let mut found = Vec::new();
         for name in self.names_of(function) {
             let index = self.project.index();
-            for &call in index.calls(name) {
+            for &(_, call) in index.calls(name) {
                 if !self.spend(1) {
                     break;
                 }

@@ -116,8 +116,11 @@ pub(super) struct Uses {
     pushes: Vec<P<Node>>,
 }
 
-/// The names in a file, by their text.
-type ByName = HashMap<&'static str, Vec<P<Node>>>;
+/// Nodes in the order of [`sorted`].
+pub(super) type ByName = Vec<Named>;
+
+/// A node and its name.
+pub(super) type Named = (&'static str, P<Node>);
 
 /// What gives a variable the value that a place reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -147,6 +150,8 @@ pub(super) struct Tracer<'a, 'c> {
     /// Values that lack what such an outer one adds. They are forgotten once that one is known.
     partial: Vec<(P<Node>, Scope)>,
     names: HashMap<P<SourceFile>, Rc<ByName>>,
+    /// For each class, what its code assigns to the fields of `this`.
+    pub(super) assigned: HashMap<P<Node>, Rc<ByName>>,
     uses: HashMap<P<Symbol>, Rc<Uses>>,
     pub(super) callers: HashMap<P<Node>, Rc<Vec<P<Node>>>>,
     pub(super) things: HashMap<(P<Node>, Scope), Option<Thing>>,
@@ -270,6 +275,7 @@ impl<'a, 'c> Tracer<'a, 'c> {
             lowest: usize::MAX,
             partial: Vec::new(),
             names: HashMap::new(),
+            assigned: HashMap::new(),
             uses: HashMap::new(),
             callers: HashMap::new(),
             things: HashMap::new(),
@@ -928,23 +934,27 @@ impl<'a, 'c> Tracer<'a, 'c> {
         outer
     }
 
-    /// The names in a file, by their text.
+    /// The names in a file that can stand for a variable, by their text.
     fn names_in(&mut self, file: P<SourceFile>) -> Rc<ByName> {
         if let Some(known) = self.names.get(&file) {
             return Rc::clone(known);
         }
-        let mut names = ByName::new();
+        // About one name in 32 bytes, so that the list rarely has to grow.
+        let mut names = ByName::with_capacity(file.text().len() >> 5);
         let mut nodes = 0_usize;
         below(file.as_node(), &mut |node| {
             nodes = nodes.saturating_add(1);
             if node.kind() == Kind::Identifier {
-                names.entry(node.text()).or_default().push(node);
+                if !is_property(node) {
+                    names.push((node.text(), node));
+                }
+                return false;
             }
             !tsrs_ast::is_type_node(node)
         });
         // Reading a node is much less work than any other step.
         self.spend(nodes.checked_div(16).unwrap_or(nodes));
-        let names = Rc::new(names);
+        let names = Rc::new(sorted(names));
         self.names.insert(file, Rc::clone(&names));
         names
     }
@@ -959,16 +969,11 @@ impl<'a, 'c> Tracer<'a, 'c> {
         let file = tsrs_ast::get_source_file_of_node(declaration);
         if let (Some(file), Some(own)) = (file, own.filter(|own| own.kind() == Kind::Identifier)) {
             let names = self.names_in(file);
-            for &name in names.get(own.text()).map_or(&[][..], Vec::as_slice) {
+            for &(_, name) in named(&names, own.text()) {
                 if !self.spend(1) {
                     break;
                 }
-                // A property of the same name is no use of the variable.
-                let is_property = name.parent().is_some_and(|parent| {
-                    (is_access(parent) && parent.name() == Some(name))
-                        || (parent.kind() == Kind::PropertyAssignment && parent.name() == Some(name))
-                });
-                if name != own && !is_property && self.symbol(name) == Some(symbol) {
+                if name != own && self.symbol(name) == Some(symbol) {
                     uses.add(name);
                 }
             }
@@ -1152,6 +1157,26 @@ impl Uses {
         }
         self.reads.push(read);
     }
+}
+
+/// Whether `name` is that of a property, as in `object.name` and `{ name: value }`.
+fn is_property(name: P<Node>) -> bool {
+    name.parent().is_some_and(|parent| {
+        (is_access(parent) || parent.kind() == Kind::PropertyAssignment) && parent.name() == Some(name)
+    })
+}
+
+/// `names` by length and text, which is quicker than by text alone. Those with the same one stay in the order of the source.
+pub(super) fn sorted(mut names: ByName) -> ByName {
+    names.sort_by_key(|&(name, _)| (name.len(), name));
+    names
+}
+
+/// Those in `names` with this one. They have to be [`sorted`].
+pub(super) fn named<'a>(names: &'a ByName, name: &str) -> &'a [Named] {
+    let start = names.partition_point(|&(one, _)| (one.len(), one) < (name.len(), name));
+    let rest = names.get(start..).unwrap_or_default();
+    rest.get(..rest.partition_point(|&(one, _)| one == name)).unwrap_or_default()
 }
 
 /// Whether `pattern` takes `key` out of an object, so that `...rest` in it has no such field.

@@ -232,7 +232,7 @@ impl FileFacts<'_> {
         project: &Project,
     ) -> Result<Examined, String> {
         let mut reported = Vec::new();
-        let mut packages = Packages::default();
+        let mut packages = project.packages.clone();
         // By position in `reported`, in this order.
         let mut origins: Vec<(usize, Vec<LibraryFunction>)> = Vec::new();
         let mut escapes = Vec::new();
