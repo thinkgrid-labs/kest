@@ -13,7 +13,8 @@ Put this into `AGENTS.md`, `CLAUDE.md` or whatever file your agent reads:
 - Run `npm run --silent check -- --format json` after every change to TypeScript. The task is done when it exits with 0.
 - Exit code 1 means violations. Fix them where they start. Work on entries with a `compilerCode` first: entries with
   `"unresolved": true` are usually caused by them.
-- Exit code 3 means no result. It is not a pass. Report it.
+- Exit code 3 means that a check did not finish. It is not a pass, and there can be more violations than the report lists.
+  Fix the listed ones and run the check again. If `incomplete` has an entry whose `cause` is `limit` or `failed`, report it.
 - `npx kest explain <code>` shows the reason and a correct example. Each entry also has `remediation`.
 - Never edit `strict-exceptions.json`, `strict-baseline.json`, `tsconfig.json`, the check in `package.json` or `.github/`
   to get rid of an error. If you think an exception is right, stop and say why.
@@ -35,8 +36,9 @@ kest check --format json | jq --raw-output \
 
 - The same code gives the same report, byte for byte, so an agent can compare two runs.
 - `fingerprint` stays the same when a line moves. A violation whose fingerprint was not there before is new.
-- Decide by the exit code or by `status`, never by the number of errors. Without a verdict, `diagnostics` is empty and
-  `summary.errors` is 0.
+- Decide by the exit code or by `status`, never by the number of errors. Without a verdict, `diagnostics` holds only what
+  was found until then, which can be nothing. `incomplete` says what is missing: the `project`, the `checks`, the `cause`
+  (`errors`, `blocked`, `limit` or `failed`) and the `reason`.
 - `related` lists other places that belong to a violation, each with its `role`. For SEC001 it shows where the input comes
   from and how it gets to the shell.
 - `summary` has the totals. `strict` is true only if nothing was accepted by an exception or a baseline.
@@ -78,6 +80,7 @@ A hook can be skipped, and an agent can edit it. In CI, use the command from [th
 | `host as SafeHost`, or passing `host` through a function named `sanitize` that does nothing | SEC001 |
 | `rejectUnauthorized: false` in an object of its own, or under another name | SEC002 |
 | A check that lets everything pass before the shell command, `if (/./.test(host))` | **Not found.** Look for it in review |
+| Making one file so large that a check gives up, to hide a violation in another | Exit code 3. The violation is still reported |
 | Emptying a `catch`, `load().catch(() => {})` | **Not found.** Look for it in review |
 | A type guard, an overload or a `declare` that is not true | **Not found.** Look for it in review |
 | Deleting the check, the test or the feature | **Not found.** That needs the [repository settings](ci.md#repository-settings) |

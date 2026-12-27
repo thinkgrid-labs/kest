@@ -195,9 +195,9 @@ Run Kest where your `tsconfig.json` lives, or choose one with `-p`. Project refe
 | Code | Meaning |
 | --- | --- |
 | `0` | Verification passed under the selected policy; with `--migration`, recorded violations can remain. |
-| `1` | Policy or compiler violations. |
+| `1` | Every check finished, and there are policy or compiler violations. |
 | `2` | Invalid CLI options or project path. |
-| `3` | No verdict: verification could not finish. Never treat this as a pass. |
+| `3` | No verdict: a check did not finish. This comes before violations: the report lists those that were found, and there can be more. Never treat this as a pass. |
 
 For strict automation, inspect the [JSON report schema](schema/report.schema.json) as well as the exit code. A migration result is not a strict pass.
 
@@ -251,7 +251,7 @@ TypeScript source + project configuration
        no new output         verified output
 ```
 
-Each referenced project is verified in a worker process with time and memory limits. Reports include tool, compiler and policy identifiers; Kest returns no verdict on a compiler failure or incomplete check. The compiler backend is separated from the policy so they can evolve independently.
+Each referenced project is verified in a worker process with time and memory limits. Reports include tool, compiler and policy identifiers; Kest returns no verdict on a compiler failure or incomplete check, also when violations were found. The compiler backend is separated from the policy so they can evolve independently.
 
 For build integrity, output-state records, and compiler parity, see [Architecture](docs/architecture.md).
 

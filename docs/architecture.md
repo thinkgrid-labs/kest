@@ -21,21 +21,25 @@ kest (supervisor)
    |-- worker: library       parse, check, apply rules, emit into memory
    |-- worker: application   the same, against the declarations the library just produced
    |
-   |  all passed?  no -> report, write nothing, exit 1
-   |               yes -> stage, swap, record what was written
+   |  every check finished?  no -> report what was found and what is missing, write nothing, exit 3
+   |  no violation?           no -> report, write nothing, exit 1
+   |                          yes -> stage, swap, record what was written, exit 0
 ```
 
 - **One process per project, one after another.** The compiler never frees memory. A fresh process for each project
   keeps the peak at the largest project instead of the sum of all.
 - **The supervisor holds the limits.** It stops a worker that takes too long. A worker measures its own memory every
   20 ms and ends itself above the limit. A worker whose supervisor is gone ends too.
-- **Any crash, timeout or strange answer means "no verdict"** (exit code 3). It is never a pass.
+- **Any crash, timeout or strange answer means "no verdict"** (exit code 3). It is never a pass. The run goes on with the
+  projects that do not depend on the lost one, so that what is wrong with them is still reported.
 
 ## Rules that the code enforces
 
 1. **Output needs an approval.** Only the policy can create the value that the write step requires. Code that writes
    unverified output does not compile.
-2. **A pass needs proof of work.** The backend lists which checks finished. If one is missing, there is no verdict.
+2. **A verdict needs proof of work.** The backend lists which checks finished. If one is missing, there is no verdict,
+   whatever the others found: violations are a complete answer only if every check gave one.
+   [policy.rs](../crates/core/src/policy.rs) asks this first, in one place for every rule, so a new check cannot forget it.
    [behavior.rs](../crates/backend-tsrs/src/behavior.rs) follows promises through a function with a fixed number of steps.
    Steps are counted, not timed, so the answer is the same on every machine. A function that needs more is named, and
    there is no verdict either.
