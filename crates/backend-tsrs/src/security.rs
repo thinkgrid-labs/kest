@@ -13,6 +13,7 @@ mod calls;
 mod checks;
 mod entry;
 mod library;
+mod names;
 mod project;
 mod schema;
 mod shell;

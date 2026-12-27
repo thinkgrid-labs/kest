@@ -164,16 +164,6 @@ impl Diagnostic {
         }
     }
 
-    /// The same diagnostic for one particular cause, given as a digest. Nothing changes if it is empty.
-    #[must_use]
-    pub fn caused_by(mut self, origin: &str) -> Self {
-        if !origin.is_empty() {
-            self.fingerprint = sha256_list([self.fingerprint.as_str(), origin]);
-            self.fingerprint.truncate(FINGERPRINT_LENGTH);
-        }
-        self
-    }
-
     /// The same diagnostic as a warning, for a fact that matters but does not decide the verdict in this run.
     #[must_use]
     pub fn as_warning(mut self) -> Self {
@@ -313,18 +303,6 @@ mod tests {
     fn the_next_code_line_skips_blanks_and_comments() {
         assert_eq!(LineIndex::new("// a\n\n  // b\ncode\n").next_code_line(2), 4);
         assert_eq!(LineIndex::new("// a").next_code_line(2), 2);
-    }
-
-    #[test]
-    fn another_cause_is_another_violation() {
-        let caused = |origin: &str| {
-            Diagnostic::new(Rule::ShellInjection, "m".into(), None, None, "line").caused_by(origin).fingerprint
-        };
-        let plain = Diagnostic::new(Rule::ShellInjection, "m".into(), None, None, "line").fingerprint;
-        assert_eq!(caused(""), plain);
-        assert_eq!(caused("one"), caused("one"));
-        assert_eq!(caused("one").len(), plain.len());
-        assert!(caused("one") != plain && caused("one") != caused("two"));
     }
 
     #[test]

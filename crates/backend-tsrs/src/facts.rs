@@ -436,7 +436,9 @@ impl FileFacts<'_> {
         let related = related.collect();
         let location = place(danger.place).0.map(|(location, _)| location);
         let finding = self.finding(danger.kind, danger.message, location).with_related(related);
-        Finding { origin: sha256_list(causes.iter().map(String::as_str)), ..finding }
+        // The digest of the line covers them too. With another input it is another violation, which nobody has accepted.
+        let context = sha256_list(std::iter::once(&finding.context).chain(&causes).map(String::as_str));
+        Finding { context, ..finding }
     }
 
     /// A further place of a finding, without the space before it.

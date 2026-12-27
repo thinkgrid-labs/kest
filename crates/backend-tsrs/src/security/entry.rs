@@ -189,7 +189,7 @@ impl Tracer<'_, '_> {
         }
         for name in self.names_of(function) {
             let index = self.project.index();
-            for &(_, call) in index.handed(name) {
+            for call in index.handed(name) {
                 for (at, &argument) in call.arguments().iter().enumerate() {
                     if !self.spend(1) {
                         return Vec::new();
@@ -365,8 +365,8 @@ impl Tracer<'_, '_> {
         let is_plain_path = path.is_some_and(|path| !path.contains(['(', ')', '*', '?', '+', '{', '[']));
         let is_known = match part {
             "body" => before.has_parser,
-            "params" => is_plain_path && self.project.index().calls("param").is_empty(),
-            "query" => !self.project.index().calls("set").iter().any(|(_, set)| {
+            "params" => is_plain_path && self.project.index().calls("param").next().is_none(),
+            "query" => !self.project.index().calls("set").any(|set| {
                 written(set.arguments().first()) == Some("query parser") && written(set.arguments().get(1)).is_none()
             }),
             _ => true,
@@ -416,7 +416,7 @@ impl Tracer<'_, '_> {
             self.passes_through(handler, part, &mut before);
         }
         let project = self.project;
-        for &(_, other) in project.index().calls("use") {
+        for other in project.index().calls("use") {
             if !self.spend(1) || other == call || before.is_unclear {
                 break;
             }
@@ -512,7 +512,7 @@ impl Tracer<'_, '_> {
         let arguments = call.map_or(&[][..], |call| call.arguments());
         let name = written(arguments.first());
         let pipes = arguments.get(usize::from(name.is_some())..).unwrap_or_default();
-        let has_pipe = !pipes.is_empty() || !self.project.index().calls("useGlobalPipes").is_empty();
+        let has_pipe = !pipes.is_empty() || self.project.index().calls("useGlobalPipes").next().is_some();
         if !pipes.iter().all(|&pipe| self.is_validation_pipe(pipe)) || self.is_described(parameter, has_pipe) {
             return Some(unknown());
         }
@@ -548,19 +548,20 @@ impl Tracer<'_, '_> {
         let project = self.project;
         let index = project.index();
         let is_provided = ["APP_PIPE", "APP_GUARD", "APP_INTERCEPTOR"].iter().any(|name| index.is_replaceable(name));
-        let is_guarded =
-            ["useGlobalGuards", "useGlobalInterceptors", "forRoutes"].iter().any(|name| !index.calls(name).is_empty());
+        let is_guarded = ["useGlobalGuards", "useGlobalInterceptors", "forRoutes"]
+            .iter()
+            .any(|name| index.calls(name).next().is_some());
         if is_provided || is_guarded {
             return false;
         }
-        let pipes = index.calls("useGlobalPipes").iter().flat_map(|(_, call)| call.arguments());
+        let pipes = index.calls("useGlobalPipes").flat_map(|call| call.arguments());
         for &pipe in pipes {
             if !self.spend(1) || !self.is_validation_pipe(pipe) {
                 return false;
             }
         }
-        for (_, call) in index.calls("use") {
-            let maker = inside(*call).and_then(|callee| self.within(self.anywhere(), |tracer| tracer.thing(callee)));
+        for call in index.calls("use") {
+            let maker = inside(call).and_then(|callee| self.within(self.anywhere(), |tracer| tracer.thing(callee)));
             if matches!(maker, Some(Thing::Made { export, .. }) if export.module == "@nestjs/core") {
                 return false;
             }

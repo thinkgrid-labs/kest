@@ -12,6 +12,7 @@ use tsrs_lint::rule::RuleContext;
 
 use super::entry::What;
 use super::library::Thing;
+use super::names::ByName;
 use super::project::Project;
 use super::{Cause, MAX_CALLS, MAX_DEPTH, MAX_PARTS, MAX_SHAPES, MAX_STEPS, inside};
 use crate::behavior::{bare, below};
@@ -116,11 +117,8 @@ pub(super) struct Uses {
     pushes: Vec<P<Node>>,
 }
 
-/// Nodes in the order of [`sorted`].
-pub(super) type ByName = Vec<Named>;
-
-/// A node and its name.
-pub(super) type Named = (&'static str, P<Node>);
+/// The values that a class assigns to its fields, with the names of the fields.
+pub(super) type Fields = Rc<Vec<(&'static str, P<Node>)>>;
 
 /// What gives a variable the value that a place reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -151,7 +149,7 @@ pub(super) struct Tracer<'a, 'c> {
     partial: Vec<(P<Node>, Scope)>,
     names: HashMap<P<SourceFile>, Rc<ByName>>,
     /// For each class, what its code assigns to the fields of `this`.
-    pub(super) assigned: HashMap<P<Node>, Rc<ByName>>,
+    pub(super) assigned: HashMap<P<Node>, Fields>,
     uses: HashMap<P<Symbol>, Rc<Uses>>,
     pub(super) callers: HashMap<P<Node>, Rc<Vec<P<Node>>>>,
     pub(super) things: HashMap<(P<Node>, Scope), Option<Thing>>,
@@ -946,7 +944,7 @@ impl<'a, 'c> Tracer<'a, 'c> {
             nodes = nodes.saturating_add(1);
             if node.kind() == Kind::Identifier {
                 if !is_property(node) {
-                    names.push((node.text(), node));
+                    names.add(node.text(), node);
                 }
                 return false;
             }
@@ -954,7 +952,7 @@ impl<'a, 'c> Tracer<'a, 'c> {
         });
         // Reading a node is much less work than any other step.
         self.spend(nodes.checked_div(16).unwrap_or(nodes));
-        let names = Rc::new(sorted(names));
+        let names = Rc::new(names.sorted());
         self.names.insert(file, Rc::clone(&names));
         names
     }
@@ -969,7 +967,7 @@ impl<'a, 'c> Tracer<'a, 'c> {
         let file = tsrs_ast::get_source_file_of_node(declaration);
         if let (Some(file), Some(own)) = (file, own.filter(|own| own.kind() == Kind::Identifier)) {
             let names = self.names_in(file);
-            for &(_, name) in named(&names, own.text()) {
+            for name in names.get(own.text()).filter(|name| name.text() == own.text()) {
                 if !self.spend(1) {
                     break;
                 }
@@ -1164,19 +1162,6 @@ fn is_property(name: P<Node>) -> bool {
     name.parent().is_some_and(|parent| {
         (is_access(parent) || parent.kind() == Kind::PropertyAssignment) && parent.name() == Some(name)
     })
-}
-
-/// `names` by length and text, which is quicker than by text alone. Those with the same one stay in the order of the source.
-pub(super) fn sorted(mut names: ByName) -> ByName {
-    names.sort_by_key(|&(name, _)| (name.len(), name));
-    names
-}
-
-/// Those in `names` with this one. They have to be [`sorted`].
-pub(super) fn named<'a>(names: &'a ByName, name: &str) -> &'a [Named] {
-    let start = names.partition_point(|&(one, _)| (one.len(), one) < (name.len(), name));
-    let rest = names.get(start..).unwrap_or_default();
-    rest.get(..rest.partition_point(|&(one, _)| one == name)).unwrap_or_default()
 }
 
 /// Whether `pattern` takes `key` out of an object, so that `...rest` in it has no such field.

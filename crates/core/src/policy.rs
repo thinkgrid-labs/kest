@@ -258,8 +258,7 @@ fn diagnose(finding: &Finding) -> Diagnostic {
         FindingKind::Compiler(code) => (compiler_rule(code), Some(code)),
     };
     let diagnostic =
-        Diagnostic::new(rule, finding.message.clone(), finding.location.clone(), compiler_code, &finding.context)
-            .caused_by(&finding.origin);
+        Diagnostic::new(rule, finding.message.clone(), finding.location.clone(), compiler_code, &finding.context);
     Diagnostic {
         promises_from: finding.promises_from.clone(),
         unresolved: finding.unresolved,
@@ -392,10 +391,7 @@ mod tests {
     #[test]
     fn one_operation_with_two_causes_is_two_reports() {
         let place = LineIndex::new("run(x)").location("/a.ts", 0, 6);
-        let seen = |origin: &str| Finding {
-            origin: origin.into(),
-            ..Finding::at(FindingKind::ShellInjection, "m", place.clone(), "line".into())
-        };
+        let seen = |context: &str| Finding::at(FindingKind::ShellInjection, "m", place.clone(), context.into());
         let count = |findings: &[Finding]| diagnose_all(findings).len();
         assert_eq!(count(&[seen("one"), seen("one")]), 1);
         assert_eq!(count(&[seen("one"), seen("two"), seen("one")]), 2);

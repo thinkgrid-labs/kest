@@ -146,12 +146,10 @@ pub struct Finding {
     pub kind: FindingKind,
     /// What is wrong here, in one sentence.
     pub message: String,
-    /// Digest of the source line, from [`crate::LineIndex::context`]; empty when there is none.
+    /// Digest of the source line, from [`crate::LineIndex::context`]; empty when there is none. For a security rule also of
+    /// everything that makes this operation unsafe, such as the inputs that reach it, so that accepting one input does not
+    /// accept another.
     pub context: String,
-    /// For a security rule: digest of everything that makes this operation unsafe, such as the inputs that reach it.
-    /// It is a part of the fingerprint, so that accepting one input does not accept another. Empty for other rules.
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub origin: String,
     /// For a promise nobody waits for: the functions of installed packages that return the promises. Empty if even one
     /// promise comes from anywhere else, or if it is not certain what made it or what the function was called with.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -190,7 +188,6 @@ impl Finding {
             kind,
             message: bounded(message.into()),
             context: String::new(),
-            origin: String::new(),
             promises_from: Vec::new(),
             unresolved: false,
             related: Vec::new(),

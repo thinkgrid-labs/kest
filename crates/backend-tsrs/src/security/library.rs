@@ -9,9 +9,7 @@ use tsrs_ast::{Kind, ModifierFlags, Node, SymbolFlags};
 use tsrs_core::P;
 
 use super::project::last_name;
-use super::trace::{
-    Argument, ByName, Scope, Tracer, argument, core, is_access, is_library, key, named, returned, sorted,
-};
+use super::trace::{Argument, Fields, Scope, Tracer, argument, core, is_access, is_library, key, returned};
 use super::{MAX_CALLS, inside};
 use crate::behavior::{bare, below};
 
@@ -89,6 +87,8 @@ impl Tracer<'_, '_> {
                         let (_, declaration) = self.declaration(value.name()?)?;
                         self.thing_of(declaration)
                     }
+                    // Such as a pattern, whose `exec` runs no command. There is no need to look for what else uses it.
+                    Thing::Other(other, _) if other.kind() != Kind::ObjectLiteralExpression => None,
                     holder => {
                         let name = key(value);
                         // Somebody may have put another function in its place.
@@ -390,11 +390,11 @@ impl Tracer<'_, '_> {
     }
 
     /// What the code of `class` assigns to the fields of `this`.
-    fn assigned_in(&mut self, class: P<Node>) -> Rc<ByName> {
+    fn assigned_in(&mut self, class: P<Node>) -> Fields {
         if let Some(known) = self.assigned.get(&class) {
             return Rc::clone(known);
         }
-        let (mut nodes, mut assigned) = (0_usize, ByName::new());
+        let (mut nodes, mut assigned) = (0_usize, Vec::new());
         below(class, &mut |node| {
             nodes = nodes.saturating_add(1);
             if node.kind() == Kind::BinaryExpression {
@@ -409,7 +409,7 @@ impl Tracer<'_, '_> {
             true
         });
         self.spend(nodes.checked_div(16).unwrap_or(nodes));
-        let assigned = Rc::new(sorted(assigned));
+        let assigned = Rc::new(assigned);
         self.assigned.insert(class, Rc::clone(&assigned));
         assigned
     }
@@ -436,7 +436,7 @@ impl Tracer<'_, '_> {
             }
         }
         let assigned = self.assigned_in(class);
-        values.extend(named(&assigned, name).iter().map(|&(_, value)| value));
+        values.extend(assigned.iter().filter(|(field, _)| *field == name).map(|&(_, value)| value));
         match values[..] {
             [] => {
                 let base = inside(tsrs_ast::get_class_extends_heritage_element(class)?)?;
@@ -485,7 +485,7 @@ impl Tracer<'_, '_> {
         let mut found = Vec::new();
         for name in self.names_of(function) {
             let index = self.project.index();
-            for &(_, call) in index.calls(name) {
+            for call in index.calls(name) {
                 if !self.spend(1) {
                     break;
                 }

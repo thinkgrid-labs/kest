@@ -8,7 +8,7 @@ use tsrs_ast::{Kind, Node, SourceFile};
 use tsrs_core::P;
 
 use super::inside;
-use super::trace::{ByName, Named, named, sorted};
+use super::names::ByName;
 use crate::behavior::{bare, below};
 use crate::promises::Packages;
 
@@ -70,8 +70,8 @@ impl Index {
                 holds_code(node)
             });
         }
-        index.calls = sorted(index.calls);
-        index.handed = sorted(index.handed);
+        index.calls = index.calls.sorted();
+        index.handed = index.handed.sorted();
         index
     }
 
@@ -79,10 +79,10 @@ impl Index {
         match node.kind() {
             Kind::CallExpression | Kind::NewExpression => {
                 if let Some(name) = inside(node).and_then(last_name) {
-                    self.calls.push((name, node));
+                    self.calls.add(name, node);
                 }
                 for name in node.arguments().iter().filter_map(|&argument| last_name(argument)) {
-                    self.handed.push((name, node));
+                    self.handed.add(name, node);
                 }
             }
             Kind::ImportSpecifier | Kind::ExportSpecifier => {
@@ -109,12 +109,13 @@ impl Index {
         }
     }
 
-    pub(super) fn calls(&self, name: &str) -> &[Named] {
-        named(&self.calls, name)
+    pub(super) fn calls(&self, name: &str) -> impl Iterator<Item = P<Node>> {
+        self.calls.get(name).filter(move |&call| inside(call).and_then(last_name) == Some(name))
     }
 
-    pub(super) fn handed(&self, name: &str) -> &[Named] {
-        named(&self.handed, name)
+    /// Also calls whose argument only has a similar name.
+    pub(super) fn handed(&self, name: &str) -> impl Iterator<Item = P<Node>> {
+        self.handed.get(name)
     }
 
     pub(super) fn aliases(&self, name: &str) -> &[&'static str] {
