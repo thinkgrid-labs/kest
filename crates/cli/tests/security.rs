@@ -121,6 +121,133 @@ fn a_shell_without_input_and_input_without_a_shell_are_fine() {
     );
 }
 
+/// A handler of Express that gets `d` from outside.
+fn handlers(bodies: &[&str]) -> Vec<String> {
+    let wrap = |body: &&str| {
+        let (before, body) = body.split_once(" ## ").unwrap_or(("", body));
+        format!("{before}\napp.get(\"/x\", async (req, res) => {{ const d = String(req.query[\"d\"]); {body} }});")
+    };
+    bodies.iter().map(wrap).collect()
+}
+
+/// Each of these lets a text through that starts a command. All were attacked at run time.
+#[test]
+fn a_check_that_lets_a_command_through_does_not_count() {
+    let cases = handlers(&[
+        "if (!/[a-z]+/.test(d)) return; res.send(execSync(`ls ${d}`));",
+        "if (!/^https?:\\/\\//.test(d)) return; res.send(execSync(`curl ${d}`));",
+        "if (!d.match(/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/)) return; res.send(execSync(`mail ${d}`));",
+        "if (d.length > 200 || d.includes(\"..\")) return; res.send(execSync(`ls '${d}'`));",
+        "if (!d.startsWith(\"/tmp/\") || !d.endsWith(\".txt\")) return; res.send(execSync(`ls ${d}`));",
+        "const NAMES = [\"ls\", \"git\"]; ## const [first] = d.split(\" \"); if (!first || !NAMES.includes(first)) return; res.send(execSync(d));",
+        "const BAD = [\"rm\", \"sudo\"]; ## if (BAD.some((bad) => d.includes(bad))) return; res.send(execSync(`ls ${d}`));",
+        "const BAD = [\"rm\", \"sudo\"]; ## for (const bad of BAD) { if (d.includes(bad)) return; } res.send(execSync(`ls ${d}`));",
+        "import path from \"node:path\"; const root = path.resolve(\"data\"); ## const file = path.join(root, d); if (!file.startsWith(root)) return; res.send(execSync(`cat ${file}`));",
+        "const isName = async (text: string) => /^\\w+$/.test(text); ## if (!isName(d)) return; res.send(execSync(`ls ${d}`));",
+        "const isName = (text: string) => { if (text.length > 99) return false; return /\\w/.test(text); }; ## const ok = isName(d); if (!ok) return; res.send(execSync(`ls ${d}`));",
+        "const check = (text: string) => { if (!text.trim()) throw new Error(\"empty\"); if (text.length > 99) throw new Error(\"long\"); return text; }; ## res.send(execSync(`ls ${check(d)}`));",
+        "const ok = /^\\w+$/.test(d); if (!ok) console.error(\"odd name\"); res.send(execSync(`ls ${d}`));",
+        "if (!/^\\w+$/.test(d) && d.length > 99) return; res.send(execSync(`ls ${d}`));",
+        "const line = `ls ${d}`; if (d.length > 99) return; res.send(execSync(line));",
+        "res.send(d.length < 99 ? execSync(`ls ${d}`) : \"no\");",
+        // Nothing keeps a new line out, or `;` where nothing is in quotes.
+        "if (/[;&|`$<>]/.test(d)) return; res.send(execSync(`ls ${d}`));",
+        "if (!/^[a-z0-9+-_.]+$/.test(d)) return; res.send(execSync(`ls ${d}`));",
+        "if (!/^[\\w.-]+$/m.test(d)) return; res.send(execSync(`ls ${d}`));",
+        "const words = d.trim().split(/\\s+/); const [first = \"\"] = words; if (first !== \"ls\" || !words.every((one) => /^[\\w./-]+$/.test(one))) return; res.send(execSync(d));",
+        // The number is good, but the text around it goes to the shell.
+        "const port = Number.parseInt(d, 10); if (Number.isNaN(port) || port > 65535) return; res.send(execSync(`ls ${d}`));",
+        // The check fails, and the code goes on.
+        "if (!/^\\w+$/.test(d)) res.status(400).send(\"no\"); execSync(`ls ${d}`);",
+        "const check = async (text: string) => { if (!/^\\w+$/.test(text)) throw new Error(\"no\"); }; ## check(d); res.send(execSync(`ls ${d}`));",
+        "const check = async (text: string) => { if (!/^\\w+$/.test(text)) throw new Error(\"no\"); }; ## check(d).catch((error) => console.error(error)); res.send(execSync(`ls ${d}`));",
+        "try { if (!/^\\w+$/.test(d)) throw new Error(\"no\"); } catch (error) { console.error(error); } res.send(execSync(`ls ${d}`));",
+        // Only one of the branches has a check.
+        "let file: string; if (d.startsWith(\"/\")) { if (!/^\\/tmp\\/\\w+$/.test(d)) return; file = d; } else { file = `/tmp/${d}`; } res.send(execSync(`ls ${file}`));",
+    ]);
+    let schemas = [
+        "server.tool(\"x\", { h: z.string().regex(/\\w+/) }, async ({ h }) => say(execSync(`ping ${h}`)));",
+        "server.tool(\"x\", { h: z.string().max(24) }, async ({ h }) => say(execSync(`ping ${h}`)));",
+        "server.tool(\"x\", { h: z.string().startsWith(\"https://\") }, async ({ h }) => say(execSync(`curl ${h}`)));",
+        "server.tool(\"x\", { h: z.string().refine((h) => !h.includes(\"..\")) }, async ({ h }) => say(execSync(`ls ${h}`)));",
+    ];
+    let cases: Vec<&str> = cases.iter().map(String::as_str).chain(schemas).collect();
+    check_all("security-weak", IMPORTS, &cases, &["SEC001"]);
+}
+
+/// A check can stand between the line that builds a command and the one that runs it.
+#[test]
+fn a_check_that_keeps_commands_out_counts_until_the_shell_starts() {
+    let cases = handlers(&[
+        "const line = `ls ${d}`; if (!/^[a-z]+$/.test(d)) return; res.send(execSync(line));",
+        "const line = `ls ${d}`; if (d !== \"a\") throw new Error(\"no\"); res.send(execSync(line));",
+        "const line = `ls ${d}`; if (/^[a-z]+$/.test(d)) res.send(execSync(line));",
+        "const line = `ls ${d}`; res.send(execSync(/^[a-z]+$/.test(d) ? line : \"ls\"));",
+        "const parts = [\"ls\", d]; if (!/^[a-z]+$/.test(d)) return; res.send(execSync(parts.join(\" \")));",
+        "const run = (line: string) => execSync(line); ## const line = `ls ${d}`; if (!/^[a-z]+$/.test(d)) return; res.send(run(line));",
+        "const run = (text: string) => { const line = `ls ${text}`; if (!/^[a-z]+$/.test(text)) return \"\"; return execSync(line); }; ## res.send(run(d));",
+        // One good check among weak ones.
+        "if (d.length > 99) return; if (!/^[a-z]+$/.test(d)) return; res.send(execSync(`ls ${d}`));",
+        "const isName = async (text: string) => /^\\w+$/.test(text); ## if (!(await isName(d))) return; res.send(execSync(`ls ${d}`));",
+        // Neither keeps all out, but both together do.
+        "if (/[$`]/.test(d)) return; if (/[&;|\\n\\r]/.test(d)) return; res.send(execSync(`ls ${d}`));",
+        // The answer is noted somewhere, and asked for later.
+        "let ok = false; if (/^[a-z]+$/.test(d)) ok = true; if (!ok) return; res.send(execSync(`ls ${d}`));",
+        "const good = new Set<string>(); if (/^[a-z]+$/.test(d)) good.add(d); if (good.size === 0) return; res.send(execSync(`ls ${d}`));",
+        // What cannot be tried counts as a check.
+        "const shape = new RegExp(\"^[a-z]+$\"); ## if (!shape.test(d)) return; res.send(execSync(`ls ${d}`));",
+        "const BAD = [\"rm\"]; BAD.push(\"$\", \"`\", \"&\", \";\", \"|\", \"\\n\"); ## if (BAD.some((bad) => d.includes(bad))) return; res.send(execSync(`ls ${d}`));",
+        "const ports: Record<string, { port: number }> = { a: { port: 1 } }; ## console.log(ports[d]!.port); res.send(execSync(`ls ${d}`));",
+        // For this shell it was not tried what gets through.
+        "if (d.length > 99) return; res.send(execSync(`dir ${d}`, { shell: \"powershell.exe\" }));",
+        "if (d.length > 99) return; res.send(execFileSync(\"powershell\", [\"-c\", `dir ${d}`]));",
+        "if (d.length > 1) return; res.send(execSync(`ls ${d}`));",
+        // The text around the input: in quotes, `;` and a new line start nothing, and nothing at all in a comment or in a
+        // text for another program.
+        "if (/[&|`$'\"]/.test(d)) return; res.send(execSync(`ls \"${d}\"`));",
+        "if (d.includes(\"\\n\")) return; res.send(execSync(`ls # ${d}`));",
+        "if (d.includes(\"\\n\") || d === \"END\") return; res.send(execSync(`cat <<'END'\\n${d}\\nEND\\n`));",
+        // Something notices the failed check in time.
+        "let ok = true; try { if (!/^\\w+$/.test(d)) throw new Error(\"no\"); } catch { ok = false; } if (!ok) return; res.send(execSync(`ls ${d}`));",
+        "const check = async (text: string) => { if (!/^\\w+$/.test(text)) throw new Error(\"no\"); }; ## check(d); await Promise.resolve(); res.send(execSync(`ls ${d}`));",
+        "const check = async (text: string) => { if (!/^\\w+$/.test(text)) throw new Error(\"no\"); }; declare const process: { exit(code: number): never }; ## check(d).catch(() => process.exit(1)); res.send(execSync(`ls ${d}`));",
+        "if (!/^\\w+$/.test(d)) res.status(400).send(\"no\"); if (res.headersSent) return; res.send(execSync(`ls ${d}`));",
+        // The function runs after the check that is written below it.
+        "declare function setTimeout(run: () => void, after: number): void; ## let bad = false; setTimeout(() => { if (!bad) execSync(`ls ${d}`); }, 0); if (!/^\\w+$/.test(d)) bad = true;",
+        "next: for (const one of d) { for (const good of [\"abc\", \"xyz\"]) { if (good.includes(one)) continue next; } return; } res.send(execSync(`ls ${d}`));",
+    ]);
+    let schemas = [
+        "server.tool(\"x\", { h: z.string().regex(/\\w/).regex(/^[a-z]+$/) }, async ({ h }) => say(execSync(`ping ${h}`)));",
+        "server.tool(\"x\", { h: z.string().max(1) }, async ({ h }) => say(execSync(`ping ${h}`)));",
+        "server.tool(\"x\", { h: z.string().regex(/\\w/) }, async ({ h }) => { if (!/^[a-z]+$/.test(h)) throw new Error(\"no\"); return say(execSync(`ping ${h}`)); });",
+    ];
+    let cases: Vec<&str> = cases.iter().map(String::as_str).chain(schemas).collect();
+    check_all("security-strong", IMPORTS, &cases, &[]);
+}
+
+/// The message says which text gets through. A weak check is no part of what an exception is for.
+#[test]
+fn a_weak_check_is_named_with_a_text_that_passes_it() {
+    let code = |check: &str| {
+        format!(
+            "{IMPORTS}app.get(\"/x\", (req, res) => {{ const d = String(req.query[\"d\"]);\n{check}\nres.send(execSync(`ls ${{d}}`)); }});\n"
+        )
+    };
+    let directory =
+        scratch_with_libraries("security-example", &[("src/a.ts", &code("if (!d.startsWith(\"git \")) return;"))]);
+    let (status, weak) = report(&directory, &["check"]);
+    assert_eq!((status, errors(&weak)), (1, vec!["SEC001"]), "{weak:#}");
+    let message = weak["diagnostics"][0]["message"].as_str().unwrap();
+    let expected = "input `query.d` of the request to `/x` becomes part of a shell command that `execSync` runs; \
+                    the checks before it let `git $(id)'$(id)'&id&\"&id&\"` through";
+    assert_eq!(message, expected);
+    write(&directory, "src/a.ts", &code(""));
+    let (_, open) = report(&directory, &["check"]);
+    assert_eq!(errors(&open), ["SEC001"], "{open:#}");
+    assert!(!open["diagnostics"][0]["message"].as_str().unwrap().contains("let `"), "{open:#}");
+    assert_eq!(open["diagnostics"][0]["fingerprint"], weak["diagnostics"][0]["fingerprint"]);
+}
+
 /// A function that is handed on runs at some time. Which value it sees then is not known if there is another one.
 #[test]
 fn a_value_that_changes_after_the_function_is_not_known() {

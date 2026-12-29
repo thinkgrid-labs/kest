@@ -47,9 +47,10 @@ same.
 
 **A setting is ignored (CFG001).** It would weaken a rule. Remove it.
 
-**SEC001 although the input is checked.** The check has to be in sight: on the same value, before the command, and on
-the same way through the function. If it is in a library, or in a function that returns the checked text, compare the value
-with a fixed list right before the command. Better, start the program [without a shell](rules.md#sec001-input-that-reaches-a-shell).
+**SEC001 although the input is checked.** If the message ends with "the checks before it let ... through", try that text: it
+passes the check and starts a command. Often `^` and `$` are missing, or only the beginning or the length is checked. Test the
+whole text, as `/^[a-z0-9.-]+$/` does. Otherwise the check has to be in sight: on the same value, before the shell starts, and
+on the same way through the function. Better, start the program [without a shell](rules.md#sec001-input-that-reaches-a-shell).
 
 **SEC002 in a test.** Pass the test certificate as `ca`. If that is not possible, accept the line; see
 [adopting](adopting.md#security-rules).

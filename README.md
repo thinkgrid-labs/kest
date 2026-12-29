@@ -119,7 +119,7 @@ error[SEC001]: input `host` of the MCP tool `ping` becomes part of a shell comma
 failed: 1 error(s), 0 warning(s); nothing was written
 ```
 
-Kest follows the value from the tool to the shell, also through variables and up to two functions. It checks that `execAsync` really is the `exec` of Node.js, and that `server` really is an MCP server, instead of trusting names or types. It says nothing where it cannot tell, for example if the code tests `host` first. [What it follows, and what it misses](docs/rules.md#security).
+Kest follows the value from the tool to the shell, also through variables and up to two functions. It checks that `execAsync` really is the `exec` of Node.js, and that `server` really is an MCP server, instead of trusting names or types. If the code tests `host` first, Kest works out whether a text with a command gets through: `/[a-z]+/` does not help, `/^[a-z]+$/` does. It says nothing where it cannot tell. [What it follows, and what it misses](docs/rules.md#security).
 
 ### No way around the types
 

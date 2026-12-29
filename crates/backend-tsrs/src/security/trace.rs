@@ -10,13 +10,18 @@ use tsrs_ast::{FlowFlags, FlowNode, Kind, Node, SourceFile, Symbol, SymbolFlags}
 use tsrs_core::P;
 use tsrs_lint::rule::RuleContext;
 
+use super::checks::is_inside;
 use super::entry::What;
+use super::judge::{ALL, Look, Probes};
 use super::library::Thing;
 use super::names::ByName;
 use super::project::Project;
-use super::{Cause, MAX_CALLS, MAX_DEPTH, MAX_PARTS, MAX_SHAPES, MAX_STEPS, inside};
+use super::{Cause, MAX_CALLS, MAX_DEPTH, MAX_PARTS, MAX_SHAPES, MAX_STEPS, MAX_TRIES, inside};
 use crate::behavior::{bare, below};
 use crate::promises::{Packages, is_from_platform};
+
+/// How often an operation is looked at again because there are more texts to try.
+const ROUNDS: usize = 3;
 
 /// A key that is not written out, as in `list[index]`.
 pub(super) const ANY_KEY: &str = "[]";
@@ -28,7 +33,7 @@ pub(super) type Value = Vec<Vec<Part>>;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Part {
     /// Text or another value that the source fixes.
-    Fixed,
+    Fixed(Around),
     /// The result of an operation that gives a number, a boolean or one of a few texts.
     Safe,
     Unknown,
@@ -44,6 +49,18 @@ pub(super) enum Part {
     Rest(Rc<BTreeSet<String>>),
 }
 
+/// What a fixed text means for the input next to it, in a command line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Around {
+    Nothing,
+    /// Only words, so that what follows is not in quotes.
+    Words,
+    /// Something else, such as a quote.
+    Marks,
+    /// With a comment or a text for another program in it. What follows may not be read as a command at all.
+    Unread,
+}
+
 /// Input from outside.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Input {
@@ -56,9 +73,52 @@ pub(super) struct Input {
     pub(super) place: P<Node>,
     /// The calls that it is passed on by, from the operation outward.
     pub(super) calls: Vec<P<Node>>,
+    /// Which of the texts that are tried get through the checks on the way, one bit each. [`ALL`] if there are none.
+    pub(super) passing: u64,
+    pub(super) form: Form,
+}
+
+/// What is left of the text of an input.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Form {
+    /// It is the text that came in, but for spaces at both ends.
+    Same,
+    /// The whole text is in it, perhaps in small letters.
+    Held,
+    /// It can be a part of the text, or the text in another form.
+    Cut,
+}
+
+impl Around {
+    fn of(text: &str) -> Self {
+        let is_plain = |one: char| one.is_ascii_alphanumeric() || " -_./:=@,+%".contains(one);
+        let is_comment = |(at, _): (usize, &str)| {
+            let before = text.get(..at).and_then(|before| before.chars().next_back());
+            before.is_none_or(|one| one.is_whitespace() || one == ';')
+        };
+        if text.is_empty() {
+            Self::Nothing
+        } else if text.chars().all(is_plain) {
+            Self::Words
+        } else if text.contains("<<") || text.ends_with('\\') || text.match_indices('#').any(is_comment) {
+            Self::Unread
+        } else {
+            Self::Marks
+        }
+    }
 }
 
 impl Input {
+    /// Input that nothing has looked at.
+    pub(super) const fn new(what: What, owner: Rc<str>, keys: Vec<&'static str>, place: P<Node>) -> Self {
+        Self { what, owner, keys, place, calls: Vec::new(), passing: ALL, form: Form::Same }
+    }
+
+    /// Whether both came in as the same text.
+    pub(super) fn is_same(&self, other: &Self) -> bool {
+        self.place == other.place && self.keys == other.keys && self.what == other.what && self.owner == other.owner
+    }
+
     /// In words: "input `host` of the MCP tool `ping`".
     pub(super) fn text(&self) -> String {
         if self.keys.is_empty() {
@@ -78,6 +138,9 @@ pub(super) struct Scope {
     pub(super) calls: u8,
     /// Which part of the value is asked for, as a position in [`Tracer::wants`].
     want: usize,
+    /// The place that has to be reached for the value to do harm. A check between the place that reads the value and
+    /// this one counts as well. None if only those before the read are of interest.
+    pub(super) goal: Option<P<Node>>,
 }
 
 /// A call that a function is looked at for.
@@ -156,6 +219,10 @@ pub(super) struct Tracer<'a, 'c> {
     pub(super) looking: HashSet<(P<Node>, usize)>,
     /// The functions around connections, and whether they read a certificate.
     pub(super) checking: HashMap<P<Node>, bool>,
+    pub(super) probes: Probes,
+    /// How many steps are left for trying checks. They come on top of the others, so that no file takes too many
+    /// because of them. Without any, a check is not known to be weak.
+    pub(super) tries: usize,
 }
 
 pub(super) fn unknown() -> Value {
@@ -166,8 +233,8 @@ pub(super) fn safe() -> Value {
     vec![vec![Part::Safe]]
 }
 
-fn fixed() -> Value {
-    vec![vec![Part::Fixed]]
+fn fixed(text: &str) -> Value {
+    vec![vec![Part::Fixed(Around::of(text))]]
 }
 
 /// `node` without parentheses, assertions and `await`: none of them changes the text of a value.
@@ -279,7 +346,47 @@ impl<'a, 'c> Tracer<'a, 'c> {
             things: HashMap::new(),
             looking: HashSet::new(),
             checking: HashMap::new(),
+            probes: Probes::new(),
+            tries: MAX_TRIES,
         }
+    }
+
+    /// Runs `work`, which tries checks, with the steps that there are for that. If they are not enough, the checks count as
+    /// not known, and there are none left for others. Everything else goes on with the steps that it had.
+    pub(super) fn trying<T>(&mut self, work: impl FnOnce(&mut Self) -> T) -> T {
+        let before = self.left;
+        let given = before.min(self.tries);
+        self.left = given;
+        let result = work(self);
+        if self.is_spent() {
+            self.tries = 0;
+            // What was learned at the end may lack something.
+            self.values.clear();
+            self.names.clear();
+            self.assigned.clear();
+            self.uses.clear();
+            self.callers.clear();
+            self.things.clear();
+            self.checking.clear();
+        } else {
+            self.tries = self.tries.saturating_sub(given.saturating_sub(self.left));
+        }
+        self.left = before;
+        result
+    }
+
+    /// Does `work` again as long as it finds more texts to try, a few times at most.
+    pub(super) fn settled<T>(&mut self, work: impl Fn(&mut Self) -> T) -> T {
+        let mut result = None;
+        for _ in 0..ROUNDS {
+            let known = self.probes.len();
+            result = Some(work(self));
+            if self.probes.len() == known {
+                break;
+            }
+            self.values.clear();
+        }
+        result.unwrap_or_else(|| work(self))
     }
 
     /// Counts `steps`. False once there are none left.
@@ -404,16 +511,16 @@ impl<'a, 'c> Tracer<'a, 'c> {
             | Kind::NoSubstitutionTemplateLiteral
             | Kind::NumericLiteral
             | Kind::BigIntLiteral
-            | Kind::TrueKeyword
-            | Kind::FalseKeyword
-            | Kind::NullKeyword
-            | Kind::RegularExpressionLiteral => fixed(),
+            | Kind::RegularExpressionLiteral => fixed(node.text()),
+            Kind::TrueKeyword | Kind::FalseKeyword | Kind::NullKeyword => fixed("true"),
             Kind::TemplateExpression => {
-                let mut whole = fixed();
-                for span in node.as_template_expression().template_spans().nodes() {
-                    let part = self.text(span.as_template_span().expression());
+                let template = node.as_template_expression();
+                let mut whole = fixed(template.head().text());
+                for span in template.template_spans().nodes() {
+                    let span = span.as_template_span();
+                    let part = self.text(span.expression());
                     whole = self.joined(whole, part);
-                    whole = self.joined(whole, fixed());
+                    whole = self.joined(whole, fixed(span.literal().text()));
                 }
                 whole
             }
@@ -614,11 +721,20 @@ impl<'a, 'c> Tracer<'a, 'c> {
             let is_constant = declaration.kind() == Kind::VariableDeclaration && tsrs_ast::is_var_const(declaration);
             return match if is_constant { declaration.initializer() } else { None } {
                 Some(value) if !is_library(self.context, declaration) => {
-                    self.within(Scope { frame: None, ..self.scope }, |tracer| tracer.value(value))
+                    self.within(self.anywhere(), |tracer| tracer.value(value))
                 }
                 _ => unknown(),
             };
         }
+        // From here on, this place is what a check has to come before.
+        if self.scope.goal.is_some_and(|goal| is_inside(name, goal)) {
+            let scope = Scope { goal: Some(name), ..self.scope };
+            return self.within(scope, |tracer| tracer.variable_here(name, symbol, declaration));
+        }
+        self.variable_here(name, symbol, declaration)
+    }
+
+    fn variable_here(&mut self, name: P<Node>, symbol: P<Symbol>, declaration: P<Node>) -> Value {
         let uses = self.uses(symbol, declaration);
         let keys = self.wanted();
         if self.is_changed_later(name, &keys, &uses, declaration) {
@@ -628,8 +744,10 @@ impl<'a, 'c> Tracer<'a, 'c> {
         let (mut open, mut done) = (vec![name], HashSet::new());
         while let Some(place) = open.pop() {
             let definitions = self.definitions(place, &uses, declaration);
-            if self.is_looked_at(place, &keys, &definitions, &uses, declaration) {
-                whole = self.either(whole, unknown());
+            let looks = self.looks_before(place, &keys, &definitions, &uses, declaration);
+            if looks.as_ref().is_none_or(|looks| !looks.is_empty()) {
+                let value = self.looked_at(&looks.unwrap_or_default(), &keys, &definitions, &uses, declaration);
+                whole = self.either(whole, value);
                 continue;
             }
             for definition in definitions {
@@ -658,6 +776,30 @@ impl<'a, 'c> Tracer<'a, 'c> {
             whole = self.joined(whole, end);
         }
         self.changed(name, whole, &keys, &uses)
+    }
+
+    /// What gets through `looks`, for a variable with one of `definitions`. Not known if there are none, which stands for
+    /// too many.
+    fn looked_at(
+        &mut self,
+        looks: &[Look],
+        keys: &[&'static str],
+        definitions: &[Definition],
+        uses: &Uses,
+        declaration: P<Node>,
+    ) -> Value {
+        let mut whole = Vec::new();
+        for &definition in definitions {
+            let value = match definition {
+                Definition::Declaration => self.declared(declaration),
+                Definition::Write(_) => match uses.written(definition) {
+                    Some(value) => self.value(value),
+                    None => unknown(),
+                },
+            };
+            whole = self.either(whole, value);
+        }
+        if looks.is_empty() { unknown() } else { self.judged(whole, keys, looks) }
     }
 
     /// `value` with what is assigned to its fields or added to it as a list, before it is read as `name`.
@@ -786,7 +928,7 @@ impl<'a, 'c> Tracer<'a, 'c> {
             if !self.spend(1) || !is_followed {
                 return self.either(value, unknown());
             }
-            let scope = self.one_call_out();
+            let scope = Scope { goal: self.scope.goal.map(|_| call), ..self.one_call_out() };
             let mut given = self.within(scope, |tracer| tracer.given(argument(call, index), default));
             for part in given.iter_mut().flatten() {
                 pass(part, call);
@@ -801,8 +943,10 @@ impl<'a, 'c> Tracer<'a, 'c> {
         let calls: Vec<(P<Node>, Scope)> = match self.frame_of(function) {
             Some(call) => vec![call],
             None if self.scope.calls < MAX_CALLS => {
+                let goal = self.scope.goal;
                 let scope = self.one_call_out();
-                self.callers(function).iter().map(|&call| (call, scope)).collect()
+                let within = |call| (call, Scope { goal: goal.map(|_| call), ..scope });
+                self.callers(function).iter().map(|&call| within(call)).collect()
             }
             None => Vec::new(),
         };
@@ -839,6 +983,7 @@ impl<'a, 'c> Tracer<'a, 'c> {
         let Some(scope) = self.entering(function, call).filter(|_| !is_generator) else { return unknown() };
         let mut all = Vec::new();
         for value in returned(function) {
+            let scope = Scope { goal: self.scope.goal.map(|_| value), ..scope };
             let value = self.within(scope, |tracer| tracer.value(value));
             all = self.either(all, value);
         }
@@ -855,7 +1000,7 @@ impl<'a, 'c> Tracer<'a, 'c> {
             self.frames.push(Frame { function, call, outer });
             self.frames.len().saturating_sub(1)
         });
-        Some(Scope { frame: Some(frame), calls: outer.calls.saturating_add(1), want: outer.want })
+        Some(Scope { frame: Some(frame), calls: outer.calls.saturating_add(1), want: outer.want, goal: None })
     }
 
     /// The scope of the caller, if `function` is looked at for one call.
@@ -863,7 +1008,8 @@ impl<'a, 'c> Tracer<'a, 'c> {
         let mut frame = self.scope.frame.and_then(|frame| self.frames.get(frame));
         while let Some(found) = frame {
             if found.function == function {
-                return Some((found.call, Scope { frame: found.outer.frame, ..self.scope }));
+                let goal = self.scope.goal.and(found.outer.goal);
+                return Some((found.call, Scope { frame: found.outer.frame, goal, ..self.scope }));
             }
             frame = found.outer.frame.and_then(|frame| self.frames.get(frame));
         }
@@ -872,17 +1018,22 @@ impl<'a, 'c> Tracer<'a, 'c> {
 
     /// The same place, where the value as a whole is asked for.
     pub(super) fn unwanted(&self) -> Scope {
-        Scope { want: 0, ..self.scope }
+        Scope { want: 0, goal: None, ..self.scope }
     }
 
     /// The place of any caller.
     pub(super) fn one_call_out(&self) -> Scope {
-        Scope { frame: None, calls: self.scope.calls.saturating_add(1), ..self.scope }
+        Scope { frame: None, calls: self.scope.calls.saturating_add(1), goal: None, ..self.scope }
+    }
+
+    /// The same place, for a value that does harm once `goal` is reached, or for one that is of interest right here.
+    pub(super) fn aiming_at(&self, goal: Option<P<Node>>) -> Scope {
+        Scope { goal, ..self.scope }
     }
 
     /// Forgets the call that is looked at.
     pub(super) fn anywhere(&self) -> Scope {
-        Scope { frame: None, ..self.scope }
+        Scope { frame: None, goal: None, ..self.scope }
     }
 
     /// The variable or function that `name` stands for, and its declaration. A name that is imported from another file of
@@ -1012,7 +1163,7 @@ impl<'a, 'c> Tracer<'a, 'c> {
 
     /// Whether `function` runs where it is written, before anything that follows it: it is called there, it makes a
     /// promise, or a list calls it for its elements.
-    fn runs_at_once(&mut self, function: P<Node>) -> bool {
+    pub(super) fn runs_at_once(&mut self, function: P<Node>) -> bool {
         let mut node = function;
         while let Some(parent) = node.parent().filter(|&parent| bare(parent) == function) {
             node = parent;
@@ -1103,6 +1254,16 @@ impl<'a, 'c> Tracer<'a, 'c> {
 impl Uses {
     pub(super) fn is_unused(&self) -> bool {
         self.reads.is_empty() && self.writes.is_empty() && self.fields.is_empty() && self.pushes.is_empty()
+    }
+
+    /// Whether the variable keeps the value of its declaration.
+    pub(super) const fn is_constant(&self) -> bool {
+        self.writes.is_empty()
+    }
+
+    /// Whether nothing is assigned to what is in it, or added to it as a list.
+    pub(super) const fn is_unchanged(&self) -> bool {
+        self.fields.is_empty() && self.pushes.is_empty()
     }
 
     /// The value that an assignment gives, if it is followed and replaces the old one.
@@ -1223,6 +1384,20 @@ pub(super) fn argument(call: P<Node>, index: usize) -> Argument {
     arguments.get(index).map_or(Argument::Missing, |&argument| Argument::Written(argument))
 }
 
+/// `value` as text in another form than before.
+pub(super) fn formed(value: Value, form: Form) -> Value {
+    fn change(part: &mut Part, form: Form) {
+        match part {
+            Part::Outside(input) if input.form == Form::Same || form == Form::Cut => Rc::make_mut(input).form = form,
+            Part::List(parts) => Rc::make_mut(parts).iter_mut().for_each(|part| change(part, form)),
+            _ => {}
+        }
+    }
+    let mut value = value;
+    value.iter_mut().flatten().for_each(|part| change(part, form));
+    value
+}
+
 /// Notes that an input goes through `call`.
 fn pass(part: &mut Part, call: P<Node>) {
     match part {
@@ -1252,7 +1427,7 @@ fn each(parts: &[Part]) -> Value {
 /// Adds a part, unless it says nothing new.
 pub(super) fn add(shape: &mut Vec<Part>, part: Part) {
     let is_known = match &part {
-        Part::Fixed | Part::Safe => shape.last() == Some(&part),
+        Part::Safe => shape.last() == Some(&part),
         _ => shape.contains(&part),
     };
     if !is_known {
@@ -1303,7 +1478,7 @@ fn fold(mut value: Value) -> Value {
 }
 
 /// All inputs in `value`, each once, in the order in which they were found.
-pub(super) fn inputs(value: &Value) -> (Vec<Rc<Input>>, BTreeSet<String>) {
+pub(super) fn inputs(value: &[Vec<Part>]) -> (Vec<Rc<Input>>, BTreeSet<String>) {
     fn visit(parts: &[Part], found: &mut Vec<Rc<Input>>, more: &mut BTreeSet<String>) {
         for part in parts {
             match part {
@@ -1324,5 +1499,27 @@ pub(super) fn inputs(value: &Value) -> (Vec<Rc<Input>>, BTreeSet<String>) {
 impl Cause {
     pub(super) fn of(input: &Input) -> Self {
         Self { what: input.text(), place: input.place }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Around;
+
+    #[test]
+    fn a_text_says_how_a_shell_reads_what_follows() {
+        for (text, expected) in [
+            ("", Around::Nothing),
+            ("git log --format=%h ", Around::Words),
+            ("echo '", Around::Marks),
+            ("cd /a && ls ", Around::Marks),
+            ("curl https://host/#", Around::Marks),
+            ("cat <<'END'\n", Around::Unread),
+            ("ls # for ", Around::Unread),
+            ("# ", Around::Unread),
+            ("echo \\", Around::Unread),
+        ] {
+            assert_eq!(Around::of(text), expected, "{text}");
+        }
     }
 }

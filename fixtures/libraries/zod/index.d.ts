@@ -6,7 +6,7 @@ export interface Schema<T> {
   refine(test: (value: T) => boolean): Schema<T>;
   transform<U>(change: (value: T) => U): Schema<U>;
 }
-export interface Text extends Schema<string> { min(length: number): Text; max(length: number): Text; trim(): Text; regex(pattern: RegExp): Text }
+export interface Text extends Schema<string> { min(length: number): Text; max(length: number): Text; trim(): Text; regex(pattern: RegExp): Text; startsWith(start: string): Text }
 export type Shape = Record<string, Schema<unknown>>;
 export type Infer<S extends Shape> = { [K in keyof S]: S[K] extends Schema<infer T> ? T : never };
 export declare namespace z {

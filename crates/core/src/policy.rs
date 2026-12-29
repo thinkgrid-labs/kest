@@ -12,7 +12,7 @@ use crate::report::Incomplete;
 use crate::rule::Rule;
 
 /// Version of the rule set, in every machine-readable report. Raise it when a rule or locked flag changes.
-pub const VERSION: &str = "0.9";
+pub const VERSION: &str = "0.10";
 
 /// A compiler flag the policy controls.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

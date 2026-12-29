@@ -389,7 +389,8 @@ impl Rule {
             Self::ShellInjection => {
                 "Start the program without a shell: `execFile` or `spawn` with a list of arguments, and without the `shell` \
                  option. Put `--` before an argument that could begin with `-`. Where a shell is needed, accept only values \
-                 from a fixed list, and check them before the command is built. Quotes around the input do not help."
+                 from a fixed list, or test the whole text, as `/^[a-z0-9-]+$/` does, and leave if it fails. Checks of the \
+                 beginning, the end, the length or single words let commands through, and so do quotes around the input."
             }
             Self::UnverifiedTls => {
                 "Remove the setting. To reach a server with a certificate of your own, pass the certificate of its authority \

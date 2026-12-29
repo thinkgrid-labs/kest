@@ -30,7 +30,7 @@ security audit, and not a collection of style rules.
 | M1 | Mandatory type strictness, verified builds, exceptions and baselines | Done |
 | M2 | Make strictness practical in real projects, without weakening it: approved promise functions, guides for adoption, CI and coding agents, validation on real projects | Done |
 | M3 | Behavioral and runtime safety analysis | Done: promises that lose their failure (PRM003, PRM004), handlers that always fail (PRM001), async callbacks behind a condition (PRM002), JavaScript behind declarations (COV001) |
-| M4 | Security-oriented static analysis | In progress: input from outside that reaches a shell (SEC001), connections that accept any certificate (SEC002). Further rules are not decided |
+| M4 | Security-oriented static analysis | In progress: input from outside that reaches a shell (SEC001), also past a check that does not keep commands out; connections that accept any certificate (SEC002). Further rules are not decided |
 | 0.1.0 | First public release: npm packages, programs for six platforms, guides for frameworks | Prepared. Deferred until M4 is done |
 
 There are no dates. Until 0.1.0, Kest is [built from source](installation.md#from-source). Of M3 and M4, only the rules
@@ -58,15 +58,13 @@ Code that is dangerous when someone means harm. For example:
 Kest will not become a general security scanner. A rule is added only if the source can prove the problem. Tools such as
 [CodeQL](https://codeql.github.com/) look for far more, and accept false alarms for it. Use one of them as well.
 
-Next, in this order:
+**Not built: text from outside in a database query, and in code that is run**, such as `eval`. We looked at published fixes of
+such holes in TypeScript and JavaScript. Nearly all of them are inside database libraries, template engines and sandboxes, where
+the input comes from the program that uses them. In the applications, the database came from a package or an adapter, so that
+Kest could not prove which function gets the text. No fix was found that such a rule would report before and accept after. This
+is looked at again when there is one.
 
-1. **Checks that check nothing.** Today any test of the input in front of the shell command silences SEC001, also one that
-   lets everything pass, such as `/./.test(host)`. This is the most important gap. The question is which checks provably
-   restrict the input and which provably do not. A check that Kest cannot judge will still count as a check.
-2. **Text from outside in a database query, and in code that is run**, such as `eval`. Only if real projects give enough
-   evidence.
-
-Neither is built. What Kest reports today has to stay as certain as it is: no warnings on suspicion, no general tracking of
+What Kest reports today has to stay as certain as it is: no warnings on suspicion, no general tracking of
 values through a program, and no new settings to turn something off.
 
 ### What a new rule has to show

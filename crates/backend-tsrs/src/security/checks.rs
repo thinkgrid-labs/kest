@@ -1,7 +1,7 @@
 //! Whether the code looks at an input before it uses it.
 //!
 //! A look is anything that could keep a dangerous text out: a comparison, a test, or a call of a function that is not
-//! known. Whether it is good enough is not decided here. The value then counts as "not known", and the rule is silent.
+//! known. Whether it is good enough is not decided here but in `judge`.
 //!
 //! A look counts only if it is about the same value: the same variable with a value from the same place, and the same
 //! field of it. It must be able to run before the use. And it must be able to have an effect: asking whether there is
@@ -12,6 +12,7 @@ use tsrs_checker::TypeFlags;
 use tsrs_core::P;
 
 use super::inside;
+use super::judge::{ALL, Look};
 use super::library::Thing;
 use super::trace::{ANY_KEY, Definition, Read, Tracer, Uses, core, is_access, key};
 use crate::behavior::{bare, below};
@@ -34,19 +35,60 @@ struct Question<'q> {
 }
 
 impl Tracer<'_, '_> {
-    /// Whether something looks at the variable before `place` reads it for `keys`.
-    pub(super) fn is_looked_at(
+    /// All that looks at the variable before `place` reads it for `keys`, or after that and before the goal. None if there
+    /// is no answer for lack of steps.
+    pub(super) fn looks_before(
         &mut self,
         place: P<Node>,
         keys: &[&'static str],
         definitions: &[Definition],
         uses: &Uses,
         declaration: P<Node>,
-    ) -> bool {
-        self.is_seen(place, keys, definitions, uses, declaration, false)
+    ) -> Option<Vec<Look>> {
+        let mut looks = Vec::new();
+        for one in &uses.reads {
+            if !self.spend(1) {
+                return None;
+            }
+            if one.name == place {
+                continue;
+            }
+            let Some(rest) = remaining(one, keys) else { continue };
+            let until = if self.is_before(one.name, place, Some(declaration)) {
+                place
+            } else {
+                let goal = self.scope.goal.filter(|&goal| goal != place);
+                let Some(goal) = goal.filter(|&goal| self.is_on_the_way(one.name, place, goal, declaration)) else {
+                    continue;
+                };
+                goal
+            };
+            let question = Question { before: Some(until), keys: rest, is_composed: false, is_flag: false, depth: 0 };
+            // Cheap first: most reads are no looks.
+            if self.looks(one.whole, question) && {
+                let others = self.definitions(one.name, uses, declaration);
+                others.iter().any(|other| definitions.contains(other))
+            } {
+                looks.push((one.name, until));
+            }
+        }
+        Some(looks)
     }
 
-    /// The same for a setting that is on or off.
+    /// Whether `look` can have run when the same run of its function that read `place` gets to `goal`.
+    fn is_on_the_way(&mut self, look: P<Node>, place: P<Node>, goal: P<Node>, declaration: P<Node>) -> bool {
+        !self.are_apart(look, place, declaration)
+            && self.unit(look).is_some_and(|unit| self.is_in(goal, unit))
+            && self.is_before(look, goal, Some(declaration))
+    }
+
+    /// Whether what is done with `read` looks at it before `until`.
+    pub(super) fn is_look(&mut self, read: &Read, until: P<Node>) -> bool {
+        let question = Question { before: Some(until), keys: &[], is_composed: false, is_flag: false, depth: 0 };
+        self.looks(read.whole, question)
+    }
+
+    /// Whether something looks at a setting that is on or off.
     pub(super) fn is_tested(
         &mut self,
         place: P<Node>,
@@ -54,18 +96,6 @@ impl Tracer<'_, '_> {
         definition: Definition,
         uses: &Uses,
         declaration: P<Node>,
-    ) -> bool {
-        self.is_seen(place, keys, &[definition], uses, declaration, true)
-    }
-
-    fn is_seen(
-        &mut self,
-        place: P<Node>,
-        keys: &[&'static str],
-        definitions: &[Definition],
-        uses: &Uses,
-        declaration: P<Node>,
-        is_flag: bool,
     ) -> bool {
         for one in &uses.reads {
             if !self.spend(1) {
@@ -78,12 +108,8 @@ impl Tracer<'_, '_> {
             if !self.is_before(one.name, place, Some(declaration)) {
                 continue;
             }
-            let question = Question { before: Some(place), keys: rest, is_composed: false, is_flag, depth: 0 };
-            // Cheap first: most reads are no looks.
-            if self.looks(one.whole, question) && {
-                let others = self.definitions(one.name, uses, declaration);
-                others.iter().any(|other| definitions.contains(other))
-            } {
+            let question = Question { before: Some(place), keys: rest, is_composed: false, is_flag: true, depth: 0 };
+            if self.looks(one.whole, question) && self.definitions(one.name, uses, declaration).contains(&definition) {
                 return true;
             }
         }
@@ -372,8 +398,13 @@ impl Tracer<'_, '_> {
                     Kind::BinaryExpression => {
                         let operation = parent.as_binary_expression();
                         let other = bare(if operation.left == outer { operation.right() } else { operation.left });
-                        let is_small = other.kind() == Kind::NumericLiteral && matches!(other.text(), "0" | "1");
-                        tsrs_ast::is_assignment_operator(operation.operator_token.kind()) || !is_small
+                        let operator = operation.operator_token.kind();
+                        // `value.length > 1` keeps out all but one character.
+                        let is_small = other.kind() == Kind::NumericLiteral
+                            && (other.text() == "0"
+                                || other.text() == "1"
+                                    && matches!(operator, Kind::LessThanToken | Kind::GreaterThanEqualsToken));
+                        tsrs_ast::is_assignment_operator(operator) || !is_small
                     }
                     Kind::IfStatement
                     | Kind::ConditionalExpression
@@ -465,7 +496,7 @@ impl Tracer<'_, '_> {
                 && let Some(schema) = object
                 && self.accepts(schema).is_some()
             {
-                if !self.lets_text_through(schema, question.keys) {
+                if self.lets_text_through(schema, question.keys) != ALL {
                     return Ok(true);
                 }
                 if key(callee).starts_with("safe") {
@@ -530,12 +561,12 @@ impl Tracer<'_, '_> {
                 // In a function of its own, which can run at any time.
                 return true;
             }
-            // `later` is in a function inside. Where that is written matters only if it is used right there.
+            // `later` is in a function inside. Where that is written matters only if it runs right there.
             while let Some(function) = self.unit(target).filter(|&function| function != first) {
                 if !self.spend(1) {
                     return true;
                 }
-                is_ordered &= is_used_here(function);
+                is_ordered &= self.runs_at_once(function);
                 target = function;
             }
         }
@@ -552,7 +583,7 @@ impl Tracer<'_, '_> {
                 holder = Some(parent);
                 break;
             }
-            leaves |= self.always_leaves(parent);
+            leaves |= self.always_leaves(parent, node);
             node = parent;
         }
         let Some(holder) = holder else { return true };
@@ -564,6 +595,18 @@ impl Tracer<'_, '_> {
             return false;
         }
         !self.are_alternatives(holder, node, target)
+    }
+
+    /// Whether the same run of a function never gets to both of these: they are in two branches of one choice.
+    fn are_apart(&mut self, one: P<Node>, other: P<Node>, declaration: P<Node>) -> bool {
+        let mut node = one;
+        while let Some(parent) = node.parent().filter(|_| self.spend(1)) {
+            if is_inside(other, parent) {
+                return !self.is_repeated(parent, Some(declaration)) && self.are_alternatives(parent, node, other);
+            }
+            node = parent;
+        }
+        false
     }
 
     /// Whether `node` is in a loop that the variable is declared outside of.
@@ -605,10 +648,14 @@ impl Tracer<'_, '_> {
         }
     }
 
-    /// Whether the statements in `block` always end with leaving it for good.
-    fn always_leaves(&mut self, block: P<Node>) -> bool {
+    /// Whether the statements in `block` from `first` on always end with leaving it for good.
+    fn always_leaves(&mut self, block: P<Node>, first: P<Node>) -> bool {
         match block.kind() {
-            Kind::Block => block.statements().last().is_some_and(|&last| self.leaves(last)),
+            Kind::Block => {
+                let Some((&last, others)) = block.statements().split_last() else { return false };
+                // `continue` can go to a loop further out before the end is reached.
+                self.leaves(last) && (first == last || !others.iter().any(|&one| self.can_jump(one)))
+            }
             Kind::ReturnStatement | Kind::ThrowStatement => {
                 // `return check(value)` is itself the end, but not for what is inside the same expression.
                 true
@@ -617,7 +664,18 @@ impl Tracer<'_, '_> {
         }
     }
 
-    fn leaves(&mut self, statement: P<Node>) -> bool {
+    fn can_jump(&mut self, statement: P<Node>) -> bool {
+        let is_jump = |node: P<Node>| matches!(node.kind(), Kind::BreakStatement | Kind::ContinueStatement);
+        let (mut nodes, mut found) = (0_usize, is_jump(statement));
+        below(statement, &mut |node| {
+            nodes = nodes.saturating_add(1);
+            found |= is_jump(node);
+            !found && !tsrs_ast::is_function_like(node)
+        });
+        !self.spend(nodes) || found
+    }
+
+    pub(super) fn leaves(&mut self, statement: P<Node>) -> bool {
         match statement.kind() {
             Kind::ReturnStatement | Kind::ThrowStatement | Kind::BreakStatement | Kind::ContinueStatement => true,
             Kind::Block => statement.statements().last().is_some_and(|&last| self.leaves(last)),
@@ -726,18 +784,8 @@ fn mentions_arguments(function: P<Node>) -> bool {
     found
 }
 
-/// Whether a function is written where it is used: as an argument, or called at once.
-fn is_used_here(function: P<Node>) -> bool {
-    let mut node = function;
-    while let Some(parent) = node.parent().filter(|&parent| bare(parent) == function) {
-        node = parent;
-    }
-    matches!(function.kind(), Kind::ArrowFunction | Kind::FunctionExpression)
-        && node.parent().is_some_and(|parent| matches!(parent.kind(), Kind::CallExpression | Kind::NewExpression))
-}
-
 /// Whether `node` is within `outer`, for two nodes of one file.
-fn is_inside(node: P<Node>, outer: P<Node>) -> bool {
+pub(super) fn is_inside(node: P<Node>, outer: P<Node>) -> bool {
     outer.pos().source_offset() <= node.pos().source_offset()
         && node.end().source_offset() <= outer.end().source_offset()
 }

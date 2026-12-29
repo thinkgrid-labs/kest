@@ -10,10 +10,13 @@ use tsrs_checker::TypeFlags;
 use tsrs_core::P;
 
 use super::inside;
+use super::judge::ALL;
 use super::library::{Export, Thing};
 use super::project::last_name;
 use super::schema::Accepts;
-use super::trace::{ANY_KEY, Input, Part, Tracer, Value, core, is_access, is_library, key, returned, safe, unknown};
+use super::trace::{
+    ANY_KEY, Form, Input, Part, Tracer, Value, core, is_access, is_library, key, returned, safe, unknown,
+};
 use crate::behavior::bare;
 
 /// The kinds of input. Each knows what its parts are.
@@ -69,7 +72,7 @@ const NEST: &str = "@nestjs/common";
 const ROUTES: [&str; 8] = ["get", "post", "put", "patch", "delete", "options", "head", "all"];
 
 fn input(what: What, owner: impl Into<Rc<str>>, keys: Vec<&'static str>, place: P<Node>) -> Value {
-    vec![vec![Part::Outside(Rc::new(Input { what, owner: owner.into(), keys, place, calls: Vec::new() }))]]
+    vec![vec![Part::Outside(Rc::new(Input::new(what, owner.into(), keys, place)))]]
 }
 
 /// The text of a name that is written out, to repeat it in a message.
@@ -87,6 +90,9 @@ impl Tracer<'_, '_> {
         let with = |what: What, is_named: bool| {
             let mut part = Input::clone(input);
             part.what = what;
+            // An address holds some characters only in another form. Anything else that is taken out is a text of its own.
+            let is_address = matches!(key, "url" | "originalUrl" | "pathname") && input.what != What::Anything;
+            part.form = if is_address { Form::Cut } else { Form::Same };
             if is_named {
                 part.keys.push(key);
             }
@@ -154,8 +160,13 @@ impl Tracer<'_, '_> {
         if !is_reader || (key == Some("content-length")) {
             return None;
         }
+        if input.passing != ALL {
+            // What was looked at is the whole, and what that says about this part is not known.
+            return None;
+        }
         let mut part = Input::clone(input);
         part.what = What::Text;
+        part.form = Form::Same;
         part.keys.extend(key);
         let part = Part::Outside(Rc::new(part));
         Some(vec![vec![if name == "getAll" { Part::List(Rc::new(vec![part])) } else { part }]])

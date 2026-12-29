@@ -7,8 +7,9 @@ use tsrs_core::P;
 
 use super::entry::What;
 use super::inside;
+use super::judge::ALL;
 use super::library::Thing;
-use super::trace::{Argument, Input, Part, Tracer, Value, argument, core, is_access, key, safe, unknown};
+use super::trace::{Argument, Form, Input, Part, Tracer, Value, argument, core, formed, is_access, key, safe, unknown};
 use crate::behavior::below;
 
 /// Methods of texts and lists that leave in the result what a shell could be harmed by.
@@ -62,7 +63,7 @@ impl Tracer<'_, '_> {
                     for &one in call.arguments() {
                         whole.extend(self.of(Argument::Written(one)).into_iter().flatten());
                     }
-                    vec![whole]
+                    formed(vec![whole], Form::Held)
                 }
                 ("url", "parse") => self.read_from(first, What::ParsedUrl),
                 ("querystring", "parse" | "decode") => self.read_from(first, What::Anything),
@@ -91,18 +92,23 @@ impl Tracer<'_, '_> {
     fn read_as(&mut self, value: Value, what: What) -> Value {
         // A fixed beginning, as in `new URL("http://host" + request.url)`, does not make it less of an input.
         let found = value.into_iter().flatten().find_map(|part| match part {
-            Part::Outside(input) if self.is_any_text(&input) => Some(input),
+            // What a check of the text says about what is read out of it is not known.
+            Part::Outside(input) if self.passing(&input) == ALL => Some(input),
             _ => None,
         });
-        found.map_or_else(unknown, |input| vec![vec![Part::Outside(Rc::new(Input { what, ..Input::clone(&input) }))]])
+        let is_text = matches!(what, What::Schema(_) | What::Parsed(_));
+        found.map_or_else(unknown, |input| {
+            let form = if is_text { input.form } else { Form::Cut };
+            vec![vec![Part::Outside(Rc::new(Input { what, form, ..Input::clone(&input) }))]]
+        })
     }
 
-    /// Whether an input can be any text.
-    pub(super) fn is_any_text(&mut self, input: &Input) -> bool {
+    /// Which of the texts that are tried an input can be. [`ALL`] if it can be any text, and 0 if none is known.
+    pub(super) fn passing(&mut self, input: &Input) -> u64 {
         match input.what {
-            What::Text | What::Anything => true,
-            What::Schema(schema) => self.lets_text_through(schema, &[]),
-            _ => false,
+            What::Text | What::Anything => input.passing,
+            What::Schema(schema) => input.passing & self.lets_text_through(schema, &[]),
+            _ => 0,
         }
     }
 
@@ -117,14 +123,16 @@ impl Tracer<'_, '_> {
                     let is_plain = call.arguments().len() == 1;
                     return Some(if is_plain { self.read_from(first, What::Anything) } else { unknown() });
                 }
-                ("JSON", "stringify") if self.is_global(object, "JSON") => return Some(self.of(first)),
+                ("JSON", "stringify") if self.is_global(object, "JSON") => {
+                    return Some(formed(self.of(first), Form::Held));
+                }
                 ("Math" | "Date", _) if self.is_global(object, object.text()) => return Some(safe()),
                 ("Buffer", "concat") if self.is_global(object, "Buffer") => {
                     let list = self.of(first);
-                    return Some(self.element(list));
+                    return Some(formed(self.element(list), Form::Held));
                 }
                 ("Buffer", "from") if self.is_global(object, "Buffer") && call.arguments().len() == 1 => {
-                    return Some(self.of(first));
+                    return Some(formed(self.of(first), Form::Held));
                 }
                 _ => {}
             }
@@ -152,7 +160,10 @@ impl Tracer<'_, '_> {
             };
         }
         let is_known = KEEPS.contains(&name) || matches!(name, "join" | "split" | "map" | "filter");
-        if !is_known || !self.is_method_of_platform(callee) {
+        // `path.normalize(value)` is no method of a text.
+        let is_method =
+            is_known && self.is_method_of_platform(callee) && !matches!(self.thing(object), Some(Thing::Export(_)));
+        if !is_method {
             return None;
         }
         // `buffer.toString("hex")` leaves nothing of the text.
@@ -165,7 +176,14 @@ impl Tracer<'_, '_> {
             }
         }
         let value = self.of(Argument::Written(object));
-        Some(match name {
+        let form = match name {
+            "toString" | "valueOf" | "trim" | "trimStart" | "trimEnd" | "normalize" | "flat" | "filter"
+            // The results of the function have their own.
+            | "map" => Form::Same,
+            "toLowerCase" | "padStart" | "padEnd" | "repeat" | "concat" | "join" => Form::Held,
+            _ => Form::Cut,
+        };
+        let changed = match name {
             "join" => {
                 let mut parts = self.element(value).into_iter().flatten().collect::<Vec<_>>();
                 parts.extend(call.arguments().iter().flat_map(|&one| self.of(Argument::Written(one))).flatten());
@@ -189,20 +207,22 @@ impl Tracer<'_, '_> {
                 let is_harmless = matches!(first, Argument::Written(test) if self.is_global(core(test), "Boolean"));
                 if is_harmless { value } else { unknown() }
             }
-            "concat" => {
-                let mut parts = self.element(value.clone()).into_iter().flatten().collect::<Vec<_>>();
-                let is_list = value.iter().flatten().any(|part| matches!(part, Part::List(_) | Part::Written(..)));
-                if !is_list {
-                    parts = value.into_iter().flatten().collect();
-                }
-                for &one in call.arguments() {
-                    let more = self.of(Argument::Written(one));
-                    parts.extend(if is_list { self.element(more) } else { more }.into_iter().flatten());
-                }
-                vec![if is_list { vec![Part::List(Rc::new(parts))] } else { parts }]
-            }
+            "concat" => self.concatenated(value, call),
             _ => value,
-        })
+        };
+        Some(if form == Form::Same { changed } else { formed(changed, form) })
+    }
+
+    /// `value.concat(...)`, of a text or of a list.
+    fn concatenated(&mut self, value: Value, call: P<Node>) -> Value {
+        let is_list = value.iter().flatten().any(|part| matches!(part, Part::List(_) | Part::Written(..)));
+        let value = if is_list { self.element(value) } else { value };
+        let mut parts: Vec<Part> = value.into_iter().flatten().collect();
+        for &one in call.arguments() {
+            let more = self.of(Argument::Written(one));
+            parts.extend(if is_list { self.element(more) } else { more }.into_iter().flatten());
+        }
+        vec![if is_list { vec![Part::List(Rc::new(parts))] } else { parts }]
     }
 
     pub(super) fn construction(&mut self, made: P<Node>) -> Value {

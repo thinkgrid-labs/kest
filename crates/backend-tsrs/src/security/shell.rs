@@ -9,9 +9,10 @@ use kest_core::{FindingKind, Role};
 use tsrs_ast::{Kind, Node};
 use tsrs_core::P;
 
+use super::judge::ALL;
 use super::library::Thing;
 use super::project::COMMANDS;
-use super::trace::{Input, Tracer, Value, core, inputs};
+use super::trace::{Form, Input, Part, Tracer, Value, core, inputs};
 use super::{Cause, Danger, inside};
 
 /// Most inputs that one message names.
@@ -28,6 +29,13 @@ enum Setting {
 impl Tracer<'_, '_> {
     /// Looks at one call. None unless it starts a shell with input from outside in its command line.
     pub(super) fn shell(&mut self, call: P<Node>) -> Option<Danger> {
+        self.settled(|tracer| tracer.shell_with(call))?;
+        // The checks before the command line was built let the input through. Others can stand between that and the call.
+        let scope = self.aiming_at(Some(call));
+        self.settled(|tracer| tracer.within(scope, |tracer| tracer.shell_with(call)))
+    }
+
+    fn shell_with(&mut self, call: P<Node>) -> Option<Danger> {
         let callee = core(inside(call)?);
         let Some(Thing::Export(export)) = self.thing(callee) else { return None };
         let name = export.name();
@@ -38,7 +46,11 @@ impl Tracer<'_, '_> {
         let &command = arguments.first().filter(|first| first.kind() != Kind::SpreadElement)?;
         if matches!(name, "exec" | "execSync") {
             let value = self.value(command);
-            return self.danger(name, command, &value);
+            // `exec(command, callback)` has no options.
+            let is_known = arguments
+                .get(1)
+                .is_none_or(|&options| tsrs_ast::is_function_like(core(options)) || self.is_known_shell(options));
+            return self.danger(name, command, &value, is_known);
         }
         let second = arguments.get(1).copied().map(core);
         let options = match second {
@@ -59,21 +71,41 @@ impl Tracer<'_, '_> {
                 }
                 value.extend(arguments);
             }
-            return self.danger(name, place, &value);
+            let is_known = options.is_some_and(|options| self.is_known_shell(options));
+            return self.danger(name, place, &value, is_known);
         }
-        let script = self.script(command, list?)?;
+        let (script, is_known) = self.script(command, list?)?;
         let value = self.value(script);
-        self.danger(name, script, &value)
+        self.danger(name, script, &value, is_known)
     }
 
-    /// The script in `spawn("sh", ["-c", script])`.
-    fn script(&mut self, command: P<Node>, list: P<Node>) -> Option<P<Node>> {
-        let program = self.fixed_text(command)?;
-        let program = program.rsplit(['/', '\\']).next()?.to_ascii_lowercase();
-        let option: fn(&str) -> bool = match program.strip_suffix(".exe").unwrap_or(&program) {
-            "sh" | "bash" | "zsh" | "dash" | "ksh" => {
-                |one| one.starts_with('-') && !one.starts_with("--") && one.ends_with('c')
-            }
+    /// Whether `options` leave the shell to Node.js, or name one for which it was tried what gets through a check.
+    fn is_known_shell(&mut self, options: P<Node>) -> bool {
+        let options = match self.thing(options) {
+            Some(Thing::Other(value, _)) => core(value),
+            _ => return false,
+        };
+        options.kind() == Kind::ObjectLiteralExpression
+            && options.properties().iter().all(|&property| {
+                let Some(name) = property.name().filter(|name| name.kind() != Kind::ComputedPropertyName) else {
+                    return false;
+                };
+                if name.text() != "shell" {
+                    return true;
+                }
+                let Some(shell) = property.initializer().filter(|_| property.kind() == Kind::PropertyAssignment) else {
+                    return false;
+                };
+                core(shell).kind() == Kind::TrueKeyword
+                    || self.fixed_text(shell).is_some_and(|shell| is_posix(&program(shell)))
+            })
+    }
+
+    /// The script in `spawn("sh", ["-c", script])`, and whether the shell is one of those of a POSIX system.
+    fn script(&mut self, command: P<Node>, list: P<Node>) -> Option<(P<Node>, bool)> {
+        let program = program(self.fixed_text(command)?);
+        let option: fn(&str) -> bool = match program.as_str() {
+            name if is_posix(name) => |one| one.starts_with('-') && !one.starts_with("--") && one.ends_with('c'),
             "cmd" => |one| one.eq_ignore_ascii_case("/c") || one.eq_ignore_ascii_case("/k"),
             "powershell" | "pwsh" => |one| ["-c", "-command"].iter().any(|command| one.eq_ignore_ascii_case(command)),
             _ => return None,
@@ -90,7 +122,8 @@ impl Tracer<'_, '_> {
             let text = self.fixed_text(element)?;
             if option(text) {
                 // What follows the script are its parameters. A shell does not read them as commands.
-                return elements.next().filter(|script| script.kind() != Kind::SpreadElement);
+                let script = elements.next().filter(|script| script.kind() != Kind::SpreadElement)?;
+                return Some((script, is_posix(&program)));
             }
             // The first thing that is no option is a file.
             if !text.starts_with(['-', '/']) {
@@ -179,10 +212,29 @@ impl Tracer<'_, '_> {
         }
     }
 
-    /// The finding for a command line, if there is input in it that can be any text.
-    fn danger(&mut self, name: &str, place: P<Node>, command: &Value) -> Option<Danger> {
+    /// The finding for a command line, if there is input in it that can be any text, or a text with a command in it that
+    /// gets through all checks. The second was tried for some shells only.
+    fn danger(&mut self, name: &str, place: P<Node>, command: &Value, is_known_shell: bool) -> Option<Danger> {
         let (found, more) = inputs(command);
-        let found: Vec<Rc<Input>> = found.into_iter().filter(|input| self.is_any_text(input)).collect();
+        let mut through = None;
+        let found: Vec<Rc<Input>> = found
+            .into_iter()
+            .filter(|input| {
+                let passing = self.passing(input);
+                if passing == ALL {
+                    return true;
+                }
+                let holds = |shape: &&Vec<Part>| inputs(std::slice::from_ref(*shape)).0.contains(input);
+                let running =
+                    command.iter().filter(holds).fold(0, |all, shape| all | self.probes.that_run(shape, input));
+                let passing = passing & running;
+                let is_weak = passing != 0 && is_known_shell && input.form != Form::Cut;
+                if is_weak && through.is_none() {
+                    through = self.probes.example(passing);
+                }
+                is_weak
+            })
+            .collect();
         if found.is_empty() || self.is_spent() {
             return None;
         }
@@ -210,7 +262,20 @@ impl Tracer<'_, '_> {
             what = format!("{what} and {left} more");
         }
         let verb = if texts.len() > 1 { "become" } else { "becomes" };
-        let message = format!("{what} {verb} part of a shell command that `{name}` runs");
+        let mut message = format!("{what} {verb} part of a shell command that `{name}` runs");
+        if let Some(text) = through {
+            message = format!("{message}; the checks before it let `{text}` through");
+        }
         Some(Danger { kind: FindingKind::ShellInjection, place, message, related, causes })
     }
+}
+
+/// The name of a program without its folder.
+fn program(path: &str) -> String {
+    let name = path.rsplit(['/', '\\']).next().unwrap_or(path).to_ascii_lowercase();
+    name.strip_suffix(".exe").map(ToOwned::to_owned).unwrap_or(name)
+}
+
+fn is_posix(shell: &str) -> bool {
+    matches!(shell, "sh" | "bash" | "zsh" | "dash" | "ksh")
 }
