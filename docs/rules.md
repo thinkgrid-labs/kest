@@ -175,9 +175,37 @@ no shell reads it: `execFile("ping", ["-c", "1", "--", host])`.
 A finding names the input and the shell command. `related` lists where the input `comesFromHere` and which calls it
 `passesHere`.
 
-Kest does not know what a check is worth. **So any visible check of the value silences the rule, also a weak one**: a
-comparison, `test`, `includes`, a function of the project that gets the value and can throw, a zod `regex` or `refine`, a
-guard or a middleware before the handler. These do not count:
+**If the code checks the input first, Kest tries the check.** It takes texts that contain a command, such as
+`$(id)'$(id)'&id&"&id&"`, which runs `id` without quotes, in `'` and in `"`. Some of them begin or end with what the check
+asks for, such as `https://` or `.txt`. Where nothing in the command line is in quotes, it also takes `;id;` and `id` on a line
+of its own. Nothing is run: Kest works out what the check answers. There are three outcomes:
+
+| The checks before the command | Kest |
+|---|---|
+| One of these texts gets through all of them | **Reports it** and names the text. The check is not enough |
+| None of them gets through | Is silent. The check may still miss another text, so this is no proof |
+| One of the checks cannot be worked out | Is silent, and **does not say that it could not tell**. Look for this in review |
+
+```ts
+if (!/[a-z]+/.test(host)) return;     // Reported: `^` and `$` are missing
+if (host.length > 255) return;        // Reported: a short text can hold a command
+if (!host.startsWith("10.")) return;  // Reported: `10.$(id)`
+if (/[;&|`$]/.test(host)) return;     // Reported: a new line starts a command as well
+if (!/^[a-z0-9.-]+$/.test(host)) res.status(400).send("no"); // Reported: `return` is missing
+if (!/^[a-z0-9.-]+$/.test(host)) return; // Fine
+if (!HOSTS.includes(host)) return;       // Fine
+```
+
+Kest can work out: comparisons, `!`, `&&`, `||`, `? :`; `startsWith`, `endsWith`, `includes`, `indexOf`, `match`, `split`,
+`trim`, `length`, `parseInt`; regular expressions without the flags `g` and `y`, back references and look-behind; lists and sets that are
+written out and never changed, or that `split` gives, with `includes`, `has`, `some`, `every`, `find` and `for`; `node:path`; functions of the project made
+of these, which return or throw; `try` and `catch`; an `async` check without `await`; an answer to the request without
+`return`, in Express and `node:http`; and `regex`, `refine`, `startsWith`, `endsWith`, `includes` and `max` of zod. It does so for
+`sh`, `bash`, `zsh`, `dash`, `ksh`, and the shell that Node.js picks. For `powershell` or `cmd` started by name, any check
+silences the rule. A weak check also silences it where the shell does not read the text as a command: in a comment, or in a
+text after `<<`. The texts with `;` and a new line are for `sh` and shells like it, not for `cmd.exe` on Windows.
+
+A check counts from where the input comes in until the shell starts, also after the command line was built. These do not count:
 
 - a check of another value, after the command, on another way through the function, or before the variable gets a new value
 - a middleware that is added after the route or for another one
@@ -296,7 +324,12 @@ A call of an [approved function](adopting.md#4-name-functions-that-handle-their-
 
 SEC001 does not see input that
 
-- was checked, however badly, such as with `/[a-z]+/` instead of `/^[a-z]+$/`, or only `if (strict)`. **Look for this in review**
+- was checked in a way that Kest [cannot work out](#sec001-input-that-reaches-a-shell): in a library, a middleware or a guard, with
+  `new RegExp(...)`, a `switch`, `finally`, a loop over the characters, or only `if (strict)`. **Look for this in review**
+- was cleaned with `replace`, however badly, such as `replace(/"/g, '\\"')`, which leaves `$(id)` in place
+- is in quotes, and was checked for some of the characters that matter but not for all. In quotes, Kest only tries texts that
+  contain `$`, `&`, `'` and `"`
+- goes through `slice`, `split` or `toUpperCase` after a weak check, or is a `request.url` with a weak check
 - comes from an MCP resource, Fastify, Hono, Next.js, `node:net`, a queue, a file, the environment or the command line
 - goes through more than two functions of the project, a library, `replace(...)`, or a class that replaces a method of another
 - reaches a handler that a function of the project wraps, as in `handled(async (request) => ...)`

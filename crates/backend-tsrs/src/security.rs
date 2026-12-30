@@ -12,13 +12,16 @@
 mod calls;
 mod checks;
 mod entry;
+mod judge;
 mod library;
 mod names;
+mod pattern;
 mod project;
 mod schema;
 mod shell;
 mod tls;
 mod trace;
+mod trial;
 
 use kest_core::{FindingKind, Role};
 use tsrs_ast::{Kind, Node};
@@ -31,6 +34,9 @@ use trace::Tracer;
 
 /// How many steps the rules can take in one file.
 const MAX_STEPS: usize = 2_000_000;
+
+/// How many more they can take to try checks. After that, a check counts as one that is not known.
+const MAX_TRIES: usize = 400_000;
 
 /// How deep expressions can be nested. Beyond it, the check counts as not done.
 const MAX_DEPTH: usize = 10_000;
@@ -65,6 +71,7 @@ fn inside(node: P<Node>) -> Option<P<Node>> {
             | Kind::DeleteExpression
             | Kind::ExpressionStatement
             | Kind::ReturnStatement
+            | Kind::ThrowStatement
             | Kind::ExternalModuleReference
             | Kind::ExportAssignment
             | Kind::Decorator

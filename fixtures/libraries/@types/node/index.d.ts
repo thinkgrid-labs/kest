@@ -31,6 +31,11 @@ declare module "node:util" { export * from "util" }
 declare module "process" { export const env: NodeJS.ProcessEnv }
 declare module "node:process" { export * from "process" }
 
+declare module "path" {
+  const path: { join(...parts: string[]): string; resolve(...parts: string[]): string; normalize(path: string): string; sep: string };
+  export default path;
+}
+declare module "node:path" { export { default } from "path" }
 declare module "fs/promises" { export function readFile(path: string): Promise<Buffer> }
 declare module "node:fs/promises" { export * from "fs/promises" }
 

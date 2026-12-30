@@ -1,12 +1,14 @@
-//! What a schema of `zod` lets through. Only what is known to let any text through counts as input: a schema that
-//! restricts the text in a way that is not known here makes the value unknown.
+//! What a schema of `zod` lets through. A schema that restricts the text is tried on a few texts with a command in them.
+//! If none of them is known to get through, the value is unknown.
 
 use tsrs_ast::{Kind, Node};
 use tsrs_core::P;
 
 use super::inside;
+use super::judge::ALL;
 use super::library::Thing;
 use super::trace::{Tracer, core, is_access, key};
+use super::trial::{Trial, Val};
 
 /// A text that may be longer than this can hold a command.
 const SHORT: u32 = 32;
@@ -16,6 +18,8 @@ const SHORT: u32 = 32;
 pub(super) enum Accepts {
     /// Any text, or any text up to a length that does not matter.
     Text,
+    /// Of the texts that are tried, at least these: one bit each.
+    Some(u64),
     /// Any JSON value.
     Anything,
     /// Nothing but numbers, booleans, dates or a few fixed texts.
@@ -58,7 +62,7 @@ impl Tracer<'_, '_> {
             return None;
         }
         let inner = self.accepts(inside(callee)?)?;
-        Some(changed_by(inner, key(callee), node))
+        Some(self.changed_by(inner, key(callee), node))
     }
 
     /// What `z.name(...)` accepts.
@@ -121,24 +125,70 @@ impl Tracer<'_, '_> {
             })
     }
 
-    /// Whether a schema lets any text through at `keys`, so that it checks nothing that matters to a shell.
-    pub(super) fn lets_text_through(&mut self, schema: P<Node>, keys: &[&'static str]) -> bool {
-        let Some(accepts) = self.accepts(schema) else { return false };
+    /// Which of the texts that are tried a schema lets through at `keys`. [`ALL`] if it checks nothing that matters to a
+    /// shell.
+    pub(super) fn lets_text_through(&mut self, schema: P<Node>, keys: &[&'static str]) -> u64 {
+        let Some(accepts) = self.accepts(schema) else { return 0 };
         let Some((&first, rest)) = keys.split_first() else {
-            return matches!(accepts, Accepts::Text | Accepts::Anything);
+            return match accepts {
+                Accepts::Text | Accepts::Anything => ALL,
+                Accepts::Some(passing) => passing,
+                _ => 0,
+            };
         };
         match accepts {
-            Accepts::Anything => true,
+            Accepts::Anything => ALL,
             Accepts::Fields(fields) => {
-                self.field_schema(fields, first).is_some_and(|field| self.lets_text_through(field, rest))
+                self.field_schema(fields, first).map_or(0, |field| self.lets_text_through(field, rest))
             }
             Accepts::ListOf(inner) | Accepts::ValuesOf(inner) => self.lets_text_through(inner, rest),
-            _ => false,
+            _ => 0,
+        }
+    }
+
+    /// What `schema.name(...)` accepts, for a schema that accepts `inner`.
+    fn changed_by(&mut self, inner: Accepts, name: &str, call: P<Node>) -> Accepts {
+        let changed = changed_by(inner, name, call);
+        let before = match inner {
+            Accepts::Text => ALL,
+            Accepts::Some(passing) => passing,
+            _ => return changed,
+        };
+        let Some(&first) = call.arguments().first().filter(|_| changed == Accepts::Unknown) else { return changed };
+        let method = |wanted: &str| matches!(wanted, "startsWith" | "endsWith" | "includes");
+        let passing = match name {
+            "refine" => self.that_please(first),
+            "regex" => {
+                let literal = match self.thing(first) {
+                    Some(Thing::Other(value, _)) => core(value),
+                    _ => return Accepts::Unknown,
+                };
+                if literal.kind() != Kind::RegularExpressionLiteral {
+                    return Accepts::Unknown;
+                }
+                self.that_pass(|tracer, trial| {
+                    let text = std::rc::Rc::clone(&trial.text);
+                    tracer.matched(literal, &text)
+                })
+            }
+            "max" => self.that_pass(|tracer, trial| {
+                let Val::Number(limit) = tracer.tried(first, trial)? else { return None };
+                Some(i64::try_from(trial.text.len()).ok()? <= limit)
+            }),
+            _ if method(name) => self.that_pass(|tracer, trial: &mut Trial| {
+                let text = std::rc::Rc::clone(&trial.text);
+                tracer.tried_method(name, &text, &[first], trial).map(|answer| answer.is_true())
+            }),
+            _ => return Accepts::Unknown,
+        };
+        match before & passing {
+            0 => Accepts::Unknown,
+            passing => Accepts::Some(passing),
         }
     }
 }
 
-/// What `schema.name(...)` accepts, for a schema that accepts `inner`.
+/// The same without trying anything: unknown for all that restricts the text.
 fn changed_by(inner: Accepts, name: &str, call: P<Node>) -> Accepts {
     let keeps = matches!(
         name,

@@ -5,9 +5,14 @@ The version of Kest and the version of its policy are separate. The policy chang
 
 ## 0.1.0
 
-Not released yet. This will be the first public release, after milestone M4. Policy 0.9, compiler tsrs 7.1.0 (TypeScript
+Not released yet. This will be the first public release, after milestone M4. Policy 0.10, compiler tsrs 7.1.0 (TypeScript
 7.1.2).
 
+- Policy 0.10: SEC001 no longer takes every check for a good one. It works out whether a text with a command gets through, such
+  as with `/[a-z]+/`, a check of the length or the first word, a list of bad characters without the new line, an `async` check
+  without `await`, or an answer without `return`. If so, it reports the
+  command and names the text. SEC001 also no longer reports input that is checked between the line that builds the command and
+  the one that runs it, or in a comment of the command line behind a check for new lines. The other rules did not change. Update the fingerprint for `--expect-policy`.
 - Exit code 3 comes before 1. If a check did not finish, there is no verdict, also when other checks found violations.
   That includes errors in the syntax or the settings, which keep later checks from running. The report still lists what was
   found, also when the compiler crashes on another project, and names each check that did not finish. The policy is the same:

@@ -33,7 +33,8 @@ This writes `strict-baseline.json`. From then on only new violations fail.
 - A new version of Kest can report more. If so, fix what is new, or delete the baseline and write a new one. Policy 0.6
   added PRM003 and PRM004. Policy 0.7 finds more with PRM001, PRM002, PRM003 and COV001. Policy 0.8 finds less with
   PRM001. If an entry was only for that, run `kest baseline --shrink`. Policy 0.9 adds [SEC001 and SEC002](#security-rules).
-  No other rule changed, and existing entries stay valid.
+  Policy 0.10 finds more with SEC001: input whose check lets commands through. No other rule changed, and existing entries
+  stay valid.
 - It ends on the given date, at most a year away.
 
 When the baseline is empty, delete it and drop `--migration`.
@@ -68,7 +69,7 @@ that with their full path, so for a package beside yours write `../other/src/ids
 
 ### Security rules
 
-SEC001 and SEC002 came with policy 0.9. **Fix a finding if you can**: the fix is usually one line, and
+SEC001 and SEC002 came with policy 0.9, and SEC001 finds more since 0.10. **Fix a finding if you can**: the fix is usually one line, and
 `kest explain SEC001` shows it. A baseline can record them as well, but it means that the hole stays open until somebody
 closes it.
 

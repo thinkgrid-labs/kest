@@ -91,9 +91,17 @@ backwards, starting at the operation.
    object is not proof of what made it.
 3. **Trace.** [trace.rs](../crates/backend-tsrs/src/security/trace.rs) follows the value back to fixed text, input from
    outside, or "not known". A value that can be made in several ways keeps all of them.
-4. **Doubt.** [checks.rs](../crates/backend-tsrs/src/security/checks.rs) looks for code that tests the value on the way. If
-   there is any, the value is not known.
-5. **Report** only what is proven on some way: input from outside, in text that a shell reads.
+4. **Doubt.** [checks.rs](../crates/backend-tsrs/src/security/checks.rs) looks for code that tests the value on the way to the
+   shell.
+5. **Try the test.** To prove that a test is good is hard. To prove that it is not takes one text that gets through and starts
+   a command. [judge.rs](../crates/backend-tsrs/src/security/judge.rs) has up to 63 such texts and adds more from what the
+   test asks for. [trial.rs](../crates/backend-tsrs/src/security/trial.rs) works out what the code answers for each, and
+   [pattern.rs](../crates/backend-tsrs/src/security/pattern.rs) does so for regular expressions, without going back in the
+   text. One text has to pass every test. If none does, or if a test cannot be worked out, the value is not known.
+6. **Report** only what is proven on some way: input from outside, in text that a shell reads.
+
+Step 5 never runs code of the project, and never a command. A unit test runs the texts themselves in the shell of the
+system, with a harmless command, to show that they work with every kind of quote.
 
 "Not known" is not "safe". It is never shown as such, and [rules.md](rules.md#known-gaps) lists what leads to it.
 
