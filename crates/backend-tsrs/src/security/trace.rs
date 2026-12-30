@@ -3,7 +3,7 @@
 //! The answer is a list of shapes, one for each way in which the value can be made. A shape is a list of parts. What is
 //! too much to tell apart becomes "not known", and never disappears: the inputs in it still count for the fingerprint.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 
 use tsrs_ast::{FlowFlags, FlowNode, Kind, Node, SourceFile, Symbol, SymbolFlags};
@@ -12,9 +12,10 @@ use tsrs_lint::rule::RuleContext;
 
 use super::checks::is_inside;
 use super::entry::What;
-use super::judge::{ALL, Look, Probes};
+use super::judge::{ALL, Answers, Look, Probes};
 use super::library::Thing;
 use super::names::ByName;
+use super::places::{Places, Seen};
 use super::project::Project;
 use super::{Cause, MAX_CALLS, MAX_DEPTH, MAX_PARTS, MAX_SHAPES, MAX_STEPS, MAX_TRIES, inside};
 use crate::behavior::{bare, below};
@@ -200,25 +201,29 @@ pub(super) struct Tracer<'a, 'c> {
     depth: usize,
     pub(super) scope: Scope,
     frames: Vec<Frame>,
-    known_frames: HashMap<(P<Node>, P<Node>, Scope), usize>,
+    known_frames: Places<(P<Node>, P<Node>, Scope), usize>,
     wants: Vec<Vec<&'static str>>,
     known_wants: HashMap<Vec<&'static str>, usize>,
-    values: HashMap<(P<Node>, Scope), Value>,
+    values: Places<(P<Node>, Scope), Value>,
     /// The values that are being worked out, with their level.
-    active: HashMap<(P<Node>, Scope), usize>,
+    active: Places<(P<Node>, Scope), usize>,
     /// The outermost of them that was needed for the one that is worked out now.
-    lowest: usize,
+    pub(super) lowest: usize,
     /// Values that lack what such an outer one adds. They are forgotten once that one is known.
     partial: Vec<(P<Node>, Scope)>,
-    names: HashMap<P<SourceFile>, Rc<ByName>>,
+    names: Places<P<SourceFile>, Rc<ByName>>,
     /// For each class, what its code assigns to the fields of `this`.
-    pub(super) assigned: HashMap<P<Node>, Fields>,
-    uses: HashMap<P<Symbol>, Rc<Uses>>,
-    pub(super) callers: HashMap<P<Node>, Rc<Vec<P<Node>>>>,
-    pub(super) things: HashMap<(P<Node>, Scope), Option<Thing>>,
-    pub(super) looking: HashSet<(P<Node>, usize)>,
+    pub(super) assigned: Places<P<Node>, Fields>,
+    uses: Places<P<Symbol>, Rc<Uses>>,
+    pub(super) callers: Places<P<Node>, Rc<Vec<P<Node>>>>,
+    pub(super) things: Places<(P<Node>, Scope), Option<Thing>>,
+    /// What the checks at some place said to the texts that were tried there.
+    pub(super) answers: Places<(Vec<Look>, Scope), Vec<Answers>>,
+    /// Where the input that is tried now stands unchanged, and for which texts, one bit each.
+    pub(super) inputs: Places<(P<Node>, Scope), u64>,
+    pub(super) looking: Seen<(P<Node>, usize)>,
     /// The functions around connections, and whether they read a certificate.
-    pub(super) checking: HashMap<P<Node>, bool>,
+    pub(super) checking: Places<P<Node>, bool>,
     pub(super) probes: Probes,
     /// How many steps are left for trying checks. They come on top of the others, so that no file takes too many
     /// because of them. Without any, a check is not known to be weak.
@@ -332,20 +337,22 @@ impl<'a, 'c> Tracer<'a, 'c> {
             depth: 0,
             scope: Scope::default(),
             frames: Vec::new(),
-            known_frames: HashMap::new(),
+            known_frames: Places::default(),
             wants: vec![Vec::new()],
             known_wants: HashMap::from([(Vec::new(), 0)]),
-            values: HashMap::new(),
-            active: HashMap::new(),
+            values: Places::default(),
+            active: Places::default(),
             lowest: usize::MAX,
             partial: Vec::new(),
-            names: HashMap::new(),
-            assigned: HashMap::new(),
-            uses: HashMap::new(),
-            callers: HashMap::new(),
-            things: HashMap::new(),
-            looking: HashSet::new(),
-            checking: HashMap::new(),
+            names: Places::default(),
+            assigned: Places::default(),
+            uses: Places::default(),
+            callers: Places::default(),
+            things: Places::default(),
+            answers: Places::default(),
+            inputs: Places::default(),
+            looking: Seen::default(),
+            checking: Places::default(),
             probes: Probes::new(),
             tries: MAX_TRIES,
         }
@@ -385,6 +392,7 @@ impl<'a, 'c> Tracer<'a, 'c> {
                 break;
             }
             self.values.clear();
+            self.answers.values_mut().flatten().for_each(|one| one.keep(known));
         }
         result.unwrap_or_else(|| work(self))
     }
@@ -741,7 +749,7 @@ impl<'a, 'c> Tracer<'a, 'c> {
             return unknown();
         }
         let (mut whole, mut added) = (Vec::new(), Vec::new());
-        let (mut open, mut done) = (vec![name], HashSet::new());
+        let (mut open, mut done) = (vec![name], Seen::default());
         while let Some(place) = open.pop() {
             let definitions = self.definitions(place, &uses, declaration);
             let looks = self.looks_before(place, &keys, &definitions, &uses, declaration);
@@ -1213,8 +1221,8 @@ impl<'a, 'c> Tracer<'a, 'c> {
         if uses.writes.iter().any(|write| self.unit(write.target) != here) {
             return all();
         }
-        let (mut open, mut seen): (Vec<P<FlowNode>>, HashSet<P<FlowNode>>) = (vec![flow], HashSet::new());
-        let mut found = HashSet::new();
+        let (mut open, mut seen): (Vec<P<FlowNode>>, Seen<P<FlowNode>>) = (vec![flow], Seen::default());
+        let mut found = Seen::default();
         while let Some(flow) = open.pop() {
             if !seen.insert(flow) {
                 continue;
