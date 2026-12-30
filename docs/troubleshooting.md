@@ -84,7 +84,7 @@ line that starts with `incomplete:` names the project, the check and the reason.
 | Time limit | Raise `--timeout`, in seconds. The default is 600 |
 | A function is too large to follow its promises | Split the function that the message names. No option raises this limit |
 | The file is too large or too deeply nested to follow the values in it | Split the file that the message names, or move the code that starts programs or opens connections to a file of its own. No option raises this limit |
-| There are more than 50000 findings | A project reports at most 50,000, and nobody knows what the rest is. Fix the most frequent ones first, or start with a smaller project. No baseline can be made before that. No option raises this limit |
+| There are more than 50000 findings | A project reports at most 50,000: first what the security rules (SEC) found, then the others by file name. Fix the SEC ones, then the most frequent, or start with a smaller project. No baseline can be made before that. No option raises this limit. If `security` is also listed as incomplete, there can be more SEC violations than the report has |
 | Memory limit | Raise `--memory`, in MiB for each project. The default is 4096. Splitting a project with references lowers it |
 | The built-in policy is not the expected one | Kest was updated, or another version is installed. Compare `kest --version`, then update `--expect-policy` or install the right version |
 | A file changed during the run | Something writes to the project, such as a watcher or a formatter. Run again |

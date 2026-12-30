@@ -9,7 +9,8 @@ use serde::{Deserialize, Serialize};
 use crate::diagnostic::{Location, Related, Role};
 use crate::policy::{EmitApproval, LockedFlag};
 
-/// Most findings kept for one project. Beyond it the result is marked as cut short and can never pass.
+/// Most findings kept for one project. Beyond it the result is marked as cut short and can never pass. Which ones are kept
+/// is up to [`keep_most_important`].
 pub const MAX_FINDINGS: usize = 50_000;
 
 /// Most further places kept for one finding. The rest is counted.
@@ -285,6 +286,27 @@ pub(crate) fn keep_first(related: &mut Vec<Related>) -> usize {
     more
 }
 
+/// Sorts `findings` and keeps at most [`MAX_FINDINGS`]: first those of the security rules, then all others, each by file and
+/// position. Returns whether any were left out.
+///
+/// The order of what is kept does not change, and nothing is copied.
+#[must_use]
+pub fn keep_most_important(findings: &mut Vec<Finding>) -> bool {
+    findings.sort();
+    if findings.len() <= MAX_FINDINGS {
+        return false;
+    }
+    let mut security = findings.iter().filter(|finding| finding.kind.is_security()).count().min(MAX_FINDINGS);
+    let mut others = MAX_FINDINGS.saturating_sub(security);
+    findings.retain(|finding| {
+        let room = if finding.kind.is_security() { &mut security } else { &mut others };
+        let fits = *room > 0;
+        *room = room.saturating_sub(1);
+        fits
+    });
+    true
+}
+
 fn bounded(message: String) -> String {
     match message.char_indices().nth(MAX_MESSAGE_CHARS) {
         Some((end, _)) => message.get(..end).unwrap_or_default().to_owned() + "...",
@@ -331,6 +353,32 @@ pub enum FindingKind {
     UnsupportedProject,
     /// An approved type test that does not hold, or is used as something else.
     TypeTest,
+}
+
+impl FindingKind {
+    /// Whether a security rule reports it. Written out for every kind, so that a new one cannot be forgotten.
+    #[must_use]
+    pub const fn is_security(self) -> bool {
+        match self {
+            Self::ShellInjection | Self::UnverifiedTls => true,
+            Self::ExplicitAny
+            | Self::UnsafeAny
+            | Self::NonNullAssertion
+            | Self::DefiniteAssignment
+            | Self::UncheckedAssertion
+            | Self::LineSuppression
+            | Self::FileSuppression
+            | Self::UnhandledPromise
+            | Self::MisusedPromise
+            | Self::UnguardedPromise
+            | Self::EscapingPromise
+            | Self::Compiler(_)
+            | Self::WeakenedSetting
+            | Self::IgnoredSetting
+            | Self::UnsupportedProject
+            | Self::TypeTest => false,
+        }
+    }
 }
 
 /// Everything a backend found, and how much it looked at.

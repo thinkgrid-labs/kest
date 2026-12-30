@@ -8,6 +8,8 @@ The version of Kest and the version of its policy are separate. The policy chang
 Not released yet. This will be the first public release, after milestone M4. Policy 0.10, compiler tsrs 7.1.0 (TypeScript
 7.1.2).
 
+- A report that is cut at 50,000 findings now keeps every violation of the security rules before any other. Before, those in
+  the last files by name could be missing. Exit code 3 and the limit are the same, and so is the policy.
 - Policy 0.10: SEC001 no longer takes every check for a good one. It works out whether a text with a command gets through, such
   as with `/[a-z]+/`, a check of the length or the first word, a list of bad characters without the new line, an `async` check
   without `await`, or an answer without `return`. If so, it reports the

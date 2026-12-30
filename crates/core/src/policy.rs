@@ -2,9 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use crate::backend::{
-    Analysis, BackendIdentity, Cause, Check, Coverage, Finding, FindingKind, Gap, MAX_FINDINGS, keep_first,
-};
+use crate::backend::{Analysis, BackendIdentity, Cause, Check, Finding, FindingKind, Gap, MAX_FINDINGS, keep_first};
 use crate::diagnostic::{Diagnostic, Severity};
 use crate::digest::sha256_list;
 use crate::exceptions::{Acceptances, Ledger};
@@ -115,7 +113,7 @@ pub enum Verdict {
 /// A missing check comes before any error: a project that was checked in part has no verdict.
 #[must_use]
 pub fn evaluate(analysis: &Analysis, ledger: &Ledger) -> Verdict {
-    if !gaps(&analysis.coverage).is_empty() {
+    if !gaps(analysis).is_empty() {
         return Verdict::Incomplete;
     }
     let (standing, _) = ledger.apply(diagnose_all(&analysis.findings));
@@ -198,13 +196,14 @@ fn has_errors(diagnostics: &[Diagnostic]) -> bool {
 pub fn incomplete_projects(projects: &[ProjectResult]) -> Vec<Incomplete> {
     let missing = |project: &ProjectResult| {
         let config = project.config.clone();
-        gaps(&project.analysis.coverage).into_iter().map(move |gap| Incomplete { project: Some(config.clone()), gap })
+        gaps(&project.analysis).into_iter().map(move |gap| Incomplete { project: Some(config.clone()), gap })
     };
     projects.iter().flat_map(missing).collect()
 }
 
-/// What `coverage` lacks for a verdict. A check has to say that it finished: silence is not success.
-fn gaps(coverage: &Coverage) -> Vec<Gap> {
+/// What `analysis` lacks for a verdict. A check has to say that it finished: silence is not success.
+fn gaps(analysis: &Analysis) -> Vec<Gap> {
+    let coverage = &analysis.coverage;
     let mut gaps = coverage.unfinished.clone();
     let explained: BTreeSet<Check> = gaps.iter().flat_map(|gap| &gap.checks).copied().collect();
     let silent: BTreeSet<Check> = coverage.missing().difference(&explained).copied().collect();
@@ -212,7 +211,18 @@ fn gaps(coverage: &Coverage) -> Vec<Gap> {
         gaps.push(Gap::new(silent, Cause::Failed, "the compiler did not say that it finished this"));
     }
     if coverage.truncated {
-        let reason = format!("there are more than {MAX_FINDINGS} findings, and the rest is not in the report");
+        // Nothing is said about security if that check did not run to the end. The gap for it says so.
+        let security = if analysis.findings.len() >= MAX_FINDINGS
+            && analysis.findings.iter().all(|finding| finding.kind.is_security())
+        {
+            ". It has findings of the security rules only, and there can be more of those too"
+        } else if coverage.completed.contains(&Check::Security) && !explained.contains(&Check::Security) {
+            ". Everything that the security rules found is in it"
+        } else {
+            ""
+        };
+        let reason =
+            format!("there are more than {MAX_FINDINGS} findings, and the rest is not in the report{security}");
         gaps.push(Gap::new([], Cause::Limit, reason));
     }
     gaps
@@ -297,7 +307,7 @@ pub fn compiler_rule(code: u32) -> Rule {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::backend::{BackendError, LibraryFunction};
+    use crate::backend::{BackendError, Coverage, LibraryFunction, keep_most_important};
     use crate::diagnostic::{LineIndex, Related, Role};
 
     fn analysis(kinds: &[FindingKind]) -> Analysis {
@@ -386,6 +396,98 @@ mod tests {
         }
     }
 
+    /// `count` findings of `kind`, one on each line of `file`.
+    fn many(kind: FindingKind, file: &str, count: usize) -> impl Iterator<Item = Finding> {
+        let text = "\n".repeat(count);
+        let index = LineIndex::new(&text);
+        let lines: Vec<_> = (0..count).map(|at| index.location(file, at, at)).collect();
+        lines.into_iter().map(move |location| Finding::at(kind, "m", location, String::new()))
+    }
+
+    /// The reason that is given for the findings that were left out of `findings`, and what is left of them.
+    fn cut(findings: Vec<Finding>, change: impl Fn(&mut Coverage)) -> (String, Vec<Finding>) {
+        let mut analysis = Analysis { findings, ..analysis(&[]) };
+        analysis.coverage.truncated = keep_most_important(&mut analysis.findings);
+        change(&mut analysis.coverage);
+        assert_eq!(judge(&analysis), 3);
+        let reason = gaps(&analysis).pop().map_or_default(|gap| gap.reason);
+        (reason, analysis.findings)
+    }
+
+    #[test]
+    fn security_findings_are_the_last_to_be_left_out() {
+        let is_sorted = |findings: &[Finding]| findings.is_sorted_by_key(|one| (one.location.clone(), one.kind));
+        let count = |findings: &[Finding]| findings.iter().filter(|one| one.kind.is_security()).count();
+        let ordinary = || many(FindingKind::ExplicitAny, "a.ts", MAX_FINDINGS);
+
+        let mut exact: Vec<Finding> = ordinary().collect();
+        assert!(!keep_most_important(&mut exact) && exact.len() == MAX_FINDINGS);
+
+        // By file name they would be the first to go. The order in which they were found does not matter.
+        let security =
+            || many(FindingKind::ShellInjection, "z.ts", 2).chain(many(FindingKind::UnverifiedTls, "z.ts", 1));
+        let (reason, kept) = cut(ordinary().chain(security()).collect(), |_| ());
+        assert!(reason.ends_with("Everything that the security rules found is in it"), "{reason}");
+        assert_eq!((kept.len(), count(&kept)), (MAX_FINDINGS, 3));
+        assert!(is_sorted(&kept));
+        // Of the others, the first ones by file and position are kept.
+        assert!(kept.iter().take(MAX_FINDINGS - 3).eq(ordinary().take(MAX_FINDINGS - 3).collect::<Vec<_>>().iter()));
+        assert_eq!(cut(security().chain(ordinary()).collect(), |_| ()).1, kept);
+
+        // More of them than fit.
+        let flood = many(FindingKind::UnverifiedTls, "z.ts", MAX_FINDINGS + 1).chain(ordinary()).collect();
+        let (reason, kept) = cut(flood, |_| ());
+        assert!(reason.ends_with("there can be more of those too"), "{reason}");
+        assert_eq!((kept.len(), count(&kept)), (MAX_FINDINGS, MAX_FINDINGS));
+        assert!(is_sorted(&kept));
+    }
+
+    /// Nothing may read as if the security check had finished.
+    #[test]
+    fn a_cut_report_does_not_vouch_for_a_security_check_that_did_not_finish() {
+        let findings = || many(FindingKind::ExplicitAny, "a.ts", MAX_FINDINGS + 1).collect();
+        let skipped = |coverage: &mut Coverage| {
+            coverage.completed.remove(&Check::Security);
+        };
+        let given_up = |coverage: &mut Coverage| {
+            coverage.unfinished.push(Gap::new([Check::Security], Cause::Limit, "`a.ts` is too large"));
+        };
+        for (reason, _) in [cut(findings(), skipped), cut(findings(), given_up)] {
+            assert_eq!(reason, "there are more than 50000 findings, and the rest is not in the report");
+        }
+    }
+
+    #[test]
+    fn the_rules_called_security_are_the_ones_with_such_a_code() {
+        let kinds = [
+            FindingKind::ExplicitAny,
+            FindingKind::UnsafeAny,
+            FindingKind::NonNullAssertion,
+            FindingKind::DefiniteAssignment,
+            FindingKind::UncheckedAssertion,
+            FindingKind::LineSuppression,
+            FindingKind::FileSuppression,
+            FindingKind::UnhandledPromise,
+            FindingKind::MisusedPromise,
+            FindingKind::UnguardedPromise,
+            FindingKind::EscapingPromise,
+            FindingKind::ShellInjection,
+            FindingKind::UnverifiedTls,
+            FindingKind::Compiler(2322),
+            FindingKind::WeakenedSetting,
+            FindingKind::IgnoredSetting,
+            FindingKind::UnsupportedProject,
+            FindingKind::TypeTest,
+        ];
+        for kind in kinds {
+            let code = diagnose(&Finding::project(kind, "m")).code;
+            assert_eq!(kind.is_security(), code.starts_with("SEC"), "{code}");
+        }
+        let covered: BTreeSet<_> = kinds.iter().map(|&kind| diagnose(&Finding::project(kind, "m")).code).collect();
+        let security = Rule::ALL.iter().filter(|rule| rule.code().starts_with("SEC"));
+        assert!(security.clone().count() == 2 && security.clone().all(|rule| covered.contains(rule.code())));
+    }
+
     #[test]
     fn every_missing_part_is_named_with_its_project() {
         let mut one = analysis(&[FindingKind::ExplicitAny]);
@@ -412,7 +514,8 @@ mod tests {
                 "`tsconfig.json`: security: `a.ts` is too large",
                 "`tsconfig.json`: security: `b.ts` is too large",
                 "`tsconfig.json`: types: the compiler did not say that it finished this",
-                "`two.json`: there are more than 50000 findings, and the rest is not in the report",
+                "`two.json`: there are more than 50000 findings, and the rest is not in the report. Everything that the \
+                 security rules found is in it",
             ]
         );
     }
