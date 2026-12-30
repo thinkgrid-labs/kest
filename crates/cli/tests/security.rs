@@ -658,6 +658,28 @@ fn a_replacement_that_may_reach_the_library_hides_nothing() {
     }
 }
 
+/// The search for replacements must not start again for each operation: such sources took minutes.
+#[test]
+fn many_replacements_are_looked_at_in_full() {
+    let operations =
+        (0..1500).map(|i| format!("exports.o{i} = () => https.request({LOOSE});\n")).collect::<Vec<_>>().concat();
+    let chain = (0..1500).map(|i| format!("const g{i} = () => g{}();\n", i + 1)).collect::<Vec<_>>().concat();
+    let cases = [
+        format!("{}{operations}", "https.request = () => {};\n".repeat(1500)),
+        format!("{chain}const g1500 = () => {{}};\nhttps.request = g0;\n{operations}"),
+        format!("https.request = () => {{}};\n{}{operations}", "https.get;\n".repeat(5000)),
+        format!("https.request = () => {{}};\n{}https{}.get;\n{operations}", "(".repeat(500), ")".repeat(500)),
+        format!("https.request = () => {{}};\nmodule.exports.https = https;\n{operations}"),
+    ];
+    let cases: Vec<&str> = cases.iter().map(String::as_str).collect();
+    let head = "const https = require(\"https\");\n";
+    let found = codes_of(&scratch_with_javascript("security-many-replaced"), "cjs", head, &cases);
+    // Only in the last one can somebody put the real function back.
+    let reported: Vec<usize> =
+        found.iter().map(|(_, codes)| codes.iter().filter(|code| *code == "SEC002").count()).collect();
+    assert_eq!(reported, [0, 0, 0, 0, 1500]);
+}
+
 /// `nodemailer` asks for `url` and `pool` first. Tried with versions 6 to 11: only what is fine here never connects.
 #[test]
 fn a_mail_that_is_only_written_opens_no_connection() {

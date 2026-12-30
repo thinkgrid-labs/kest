@@ -9,6 +9,7 @@ use tsrs_ast::{Kind, ModifierFlags, Node, SourceFile, Symbol, SymbolFlags};
 use tsrs_core::P;
 
 use super::checks::is_inside;
+use super::places::Seen;
 use super::project::last_name;
 use super::trace::{
     ANY_KEY, Argument, Fields, Patch, Patches, Scope, Tracer, argument, core, is_access, is_library, key, returned,
@@ -588,28 +589,45 @@ impl Tracer<'_, '_> {
     fn is_put_in_place(
         &mut self,
         file: P<SourceFile>,
+        module: &'static str,
+        path: &[&'static str],
+        name: &'static str,
+        end: Option<P<Node>>,
+    ) -> bool {
+        // Looked for once and not for each operation, of which a file can have thousands.
+        let question = (file, module, path.to_vec(), name);
+        let first = if let Some(&known) = self.replacements.get(&question) {
+            known
+        } else {
+            let found = self.first_replacement(file, module, path, name);
+            self.replacements.insert(question, found);
+            found
+        };
+        first.is_some_and(|first| end.is_none_or(|end| first.pos().source_offset() < end.pos().source_offset()))
+    }
+
+    /// Where `file` first replaces `name` for certain. None if it does not, or if the real function can come back.
+    fn first_replacement(
+        &mut self,
+        file: P<SourceFile>,
         module: &str,
         path: &[&'static str],
         name: &str,
-        end: Option<P<Node>>,
-    ) -> bool {
-        let mut is_replaced = false;
-        for patch in self.patches(file).iter() {
-            if patch.name.is_some_and(|own| own != name) {
-                continue;
-            }
+    ) -> Option<P<Node>> {
+        let (mut first, mut values) = (None, Vec::new());
+        for patch in self.patches(file).iter().filter(|patch| patch.name.is_none_or(|own| own == name)) {
             let is_here = matches!(self.thing(patch.object), Some(Thing::Export(holder)) if holder.module == module && holder.names == path);
             if !is_here {
                 continue;
             }
             // Any other that may bring the real function back leaves it open which one is called.
-            if patch.name.is_none() || !patch.value.is_some_and(|value| self.is_own_work(value)) {
-                return false;
+            patch.name?;
+            values.push(patch.value?);
+            if patch.is_certain && first.is_none() {
+                first = Some(patch.object);
             }
-            is_replaced |= patch.is_certain
-                && end.is_none_or(|end| patch.object.pos().source_offset() < end.pos().source_offset());
         }
-        is_replaced && !self.is_handed_on(file, module, path)
+        first.filter(|_| self.are_own_work(file, values) && !self.is_handed_on(file, module, path))
     }
 
     /// Whether `file` gives the part of `module` that `path` leads to, or something around it, to code that could put the
@@ -626,10 +644,20 @@ impl Tracer<'_, '_> {
         if !self.spend(nodes.div_ceil(16)) {
             return true;
         }
-        let patched = Rc::clone(&self.patches(file));
+        let patched: Seen<P<Node>> = self.patches(file).iter().map(|patch| core(patch.object)).collect();
         for value in found {
             let mut whole = value;
-            while let Some(parent) = whole.parent().filter(|&parent| core(parent) == core(value)) {
+            while let Some(parent) = whole.parent().filter(|parent| {
+                matches!(
+                    parent.kind(),
+                    Kind::ParenthesizedExpression
+                        | Kind::NonNullExpression
+                        | Kind::TypeAssertionExpression
+                        | Kind::AsExpression
+                        | Kind::SatisfiesExpression
+                        | Kind::AwaitExpression
+                )
+            }) {
                 whole = parent;
             }
             let Some(parent) = whole.parent() else { continue };
@@ -649,7 +677,7 @@ impl Tracer<'_, '_> {
                 | Kind::ExternalModuleReference => true,
                 _ => is_access(parent),
             };
-            if is_fine || patched.iter().any(|patch| core(patch.object) == core(value)) {
+            if is_fine || patched.contains(&value) {
                 continue;
             }
             let is_holder = matches!(self.thing(value), Some(Thing::Export(holder)) if holder.module == module && path.starts_with(&holder.names));
@@ -660,9 +688,9 @@ impl Tracer<'_, '_> {
         false
     }
 
-    /// Whether `value` can reach nothing but what this file makes itself and a few harmless globals. So it cannot call a
+    /// Whether `values` can reach nothing but what `file` makes itself and a few harmless globals. So they cannot call a
     /// function of a library, not even through another one of the file.
-    fn is_own_work(&mut self, value: P<Node>) -> bool {
+    fn are_own_work(&mut self, file: P<SourceFile>, values: Vec<P<Node>>) -> bool {
         const HARMLESS: [&str; 19] = [
             "undefined",
             "arguments",
@@ -684,7 +712,11 @@ impl Tracer<'_, '_> {
             "setImmediate",
             "setTimeout",
         ];
-        let (mut open, mut seen) = (vec![value], vec![value]);
+        // Something else is put into these, which can be the real function.
+        let objects: Vec<P<Node>> = self.patches(file).iter().map(|patch| core(patch.object)).collect();
+        let changed: Seen<P<Symbol>> = objects.into_iter().filter_map(|object| self.symbol(object)).collect();
+        let mut seen: Seen<P<Node>> = values.iter().copied().collect();
+        let mut open = values;
         while let Some(part) = open.pop() {
             let (mut names, mut nodes, mut is_closed) = (Vec::new(), 0_usize, true);
             let mut visit = |node: P<Node>| {
@@ -719,13 +751,11 @@ impl Tracer<'_, '_> {
             for name in names {
                 let Some(symbol) = self.symbol(name).filter(|_| self.spend(1)) else { return false };
                 let declarations = symbol.declarations();
-                if !declarations.is_empty()
-                    && declarations.iter().all(|&one| {
-                        let is_same_file =
-                            tsrs_ast::get_source_file_of_node(one) == tsrs_ast::get_source_file_of_node(part);
-                        is_same_file && seen.iter().any(|&known| is_inside(one, known))
-                    })
-                {
+                if !self.spend(declarations.len()) {
+                    return false;
+                }
+                let is_here = |one: P<Node>| tsrs_ast::get_source_file_of_node(one) == Some(file);
+                if !declarations.is_empty() && declarations.iter().all(|&one| is_here(one) && is_inside(one, part)) {
                     continue;
                 }
                 let is_timer = name.text() == "process"
@@ -736,12 +766,7 @@ impl Tracer<'_, '_> {
                     continue;
                 }
                 let &[declaration] = declarations else { return false };
-                if symbol.flags().intersects(SymbolFlags::Alias) || is_library(self.context, declaration) {
-                    return false;
-                }
-                // Something else is put into it, which can be the real function.
-                let Some(file) = tsrs_ast::get_source_file_of_node(part) else { return false };
-                if self.patches(file).iter().any(|patch| self.symbol(core(patch.object)) == Some(symbol)) {
+                if symbol.flags().intersects(SymbolFlags::Alias) || !is_here(declaration) || changed.contains(&symbol) {
                     return false;
                 }
                 let next = match declaration.kind() {
@@ -750,8 +775,7 @@ impl Tracer<'_, '_> {
                     _ => None,
                 };
                 let Some(next) = next else { return false };
-                if !seen.contains(&next) {
-                    seen.push(next);
+                if seen.insert(next) {
                     open.push(next);
                 }
             }
@@ -797,7 +821,12 @@ impl Tracer<'_, '_> {
                 .is_some_and(|owner| self.is_global(owner, "Object") || self.is_global(owner, "Reflect"));
             if is_known {
                 let sources = call.arguments().iter().map(|&source| self.written_object(source)).collect::<Vec<_>>();
-                found.extend(put_by_call(call, key(callee), &sources));
+                let put = put_by_call(call, key(callee), &sources);
+                // The same large object can be put into many others.
+                if !self.spend(put.len()) {
+                    break;
+                }
+                found.extend(put);
             }
         }
         let found = Rc::new(found);
