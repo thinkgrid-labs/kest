@@ -21,7 +21,7 @@ mod rule;
 pub use backend::{
     Analysis, Artifact, ArtifactSink, BackendError, BackendIdentity, Cause, Check, CompilerBackend, Coverage,
     DeclarationSink, Description, ExpectedError, Finding, FindingKind, Gap, Input, LibraryFunction, MAX_FINDINGS,
-    MAX_RELATED, Mode, Mount, ProjectRequest, ProvisionalDeclaration, Session,
+    MAX_RELATED, Mode, Mount, ProjectRequest, ProvisionalDeclaration, Session, keep_most_important,
 };
 pub use date::Date;
 pub use diagnostic::{Diagnostic, LineIndex, Location, Position, Related, Role, Severity};

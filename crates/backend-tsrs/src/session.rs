@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use kest_core::policy::{EmitApproval, LockedFlag};
 use kest_core::{
     Analysis, Artifact, ArtifactSink, BackendError, Cause, Check, DeclarationSink, Description, Finding, FindingKind,
-    Gap, Input, MAX_FINDINGS, Mode, ProjectRequest, ProvisionalDeclaration, Session,
+    Gap, Input, Mode, ProjectRequest, ProvisionalDeclaration, Session, keep_most_important,
 };
 use tsrs_ast::{Kind, Node, SourceFile};
 use tsrs_compiler::projectreferencefilemapper::resolution_host_for;
@@ -386,9 +386,7 @@ impl Session for TsrsSession {
             return Err(BackendError::Failed("a generated declaration changed after it was written".to_owned()));
         }
         analysis.findings = std::mem::take(&mut self.findings);
-        analysis.findings.sort();
-        analysis.coverage.truncated = analysis.findings.len() > MAX_FINDINGS;
-        analysis.findings.truncate(MAX_FINDINGS);
+        analysis.coverage.truncated = keep_most_important(&mut analysis.findings);
         Ok(analysis)
     }
 
