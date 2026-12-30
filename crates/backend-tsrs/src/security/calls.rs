@@ -141,11 +141,9 @@ impl Tracer<'_, '_> {
             let Argument::Written(argument) = first else { return Some(unknown()) };
             // `safeParse` puts what it was given under `data`.
             let is_safe = name.starts_with("safe");
-            let mut want = self.wanted();
-            if is_safe && !want.is_empty() {
-                want.remove(0);
-            }
-            let value = self.wanting(want, |tracer| tracer.value(argument));
+            let want = self.wanted();
+            let want = want.get(usize::from(is_safe)..).unwrap_or_default();
+            let value = self.wanting(want.to_vec(), |tracer| tracer.value(argument));
             let what = if is_safe { What::Parsed(object) } else { What::Schema(object) };
             return Some(self.read_as(value, what));
         }
