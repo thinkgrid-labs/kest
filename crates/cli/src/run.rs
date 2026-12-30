@@ -490,6 +490,11 @@ impl PolicyFiles {
 fn read_policy_file(directory: &str, name: &str) -> Result<Option<String>, Stop> {
     let path = Path::new(directory).join(name);
     let fail = |reason: &dyn std::fmt::Display| Stop::NoVerdict(format!("cannot read `{}`: {reason}", path.display()));
+    // To open a pipe or a terminal would wait for ever, and no limit is watched here.
+    let is_special = std::fs::metadata(&path).is_ok_and(|data| !data.is_file() && !data.is_dir());
+    if is_special {
+        return Err(fail(&"it is not a regular file"));
+    }
     let file = match std::fs::File::open(&path) {
         Ok(file) => file,
         // A link that leads nowhere is a file someone meant to be there.

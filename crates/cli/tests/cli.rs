@@ -152,6 +152,36 @@ fn an_unreadable_directory_fails_the_build() {
     assert_eq!(outline(&json(&output)), "error CFG002 - -\nwarning COV001 - -\n");
 }
 
+/// To open a pipe or a terminal would wait for ever. `/dev/zero` never waits, so this test cannot hang.
+#[cfg(unix)]
+#[test]
+fn a_policy_file_that_is_no_file_is_an_error() {
+    for (name, args) in
+        [("strict-exceptions.json", vec!["check"]), ("strict-baseline.json", vec!["check", "--migration"])]
+    {
+        let directory = project("valid/promises", "special-policy-file");
+        std::os::unix::fs::symlink("/dev/zero", directory.join(name)).unwrap();
+        let output = run(&directory, &[&args[..], &["--format", "json"]].concat());
+        assert_eq!(output.status.code(), Some(3));
+        assert!(json(&output)["error"].as_str().unwrap().contains("it is not a regular file"), "{output:?}");
+    }
+}
+
+/// The project brings a record of an earlier build, so a build that fails has something to change.
+#[cfg(unix)]
+#[test]
+fn a_build_that_fails_writes_nothing_through_a_link() {
+    let directory = project("valid/promises", "linked-record");
+    assert_eq!(run(&directory, &["build"]).status.code(), Some(0));
+    let victim = directory.with_extension("victim");
+    fs::write(&victim, "precious").unwrap();
+    std::os::unix::fs::symlink(&victim, directory.join(".kest/tsconfig.json.output.json.strict-new")).unwrap();
+    fs::write(directory.join("src/index.ts"), "export const a: any = 1;\n").unwrap();
+    assert_eq!(run(&directory, &["build"]).status.code(), Some(1));
+    assert_eq!(fs::read_to_string(&victim).unwrap(), "precious");
+    fs::remove_file(&victim).unwrap();
+}
+
 /// `tsc` skips such a file silently and succeeds.
 #[cfg(unix)]
 #[test]
