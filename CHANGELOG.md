@@ -13,6 +13,8 @@ Not released yet. This will be the first public release, after milestone M4. Pol
   of Node.js taken out with `let` or `var`. They no longer report a function that the same file replaced, with `Object.assign` or before
   it was taken out of the library, a `var` that is declared twice, or an installed package with the name of a module, such as `child_process/`.
   The other rules did not change. Update the fingerprint for `--expect-policy`. [What to do](docs/adopting.md#from-policy-010-to-011).
+- Fixed: a call such as `spawn(command, { shell })`, with the option in its short form, stopped the whole check with an internal
+  error (exit code 3) since policy 0.10.
 - A report that is cut at 50,000 findings now keeps every violation of the security rules before any other. Before, those in
   the last files by name could be missing. Exit code 3 and the limit are the same, and so is the policy.
 - Policy 0.10: SEC001 no longer takes every check for a good one. It works out whether a text with a command gets through, such

@@ -455,6 +455,40 @@ fn require_needs_no_types() {
     }
 }
 
+/// `{ shell }` once stopped the whole check, and so did a method or an accessor of that name.
+#[test]
+fn options_can_be_written_in_every_way() {
+    let directory = scratch_with_javascript("security-options");
+    let options = [
+        "{ shell }",
+        "{ shell: shell }",
+        "{ \"shell\": true }",
+        "{ ...{ shell } }",
+        "{ [\"shell\"]: true }",
+        "{ get shell() { return true; } }",
+    ];
+    let calls: Vec<String> = options
+        .iter()
+        .map(|options| {
+            format!(
+                "const shell = true;\nexpress().get(\"/\", (req) => {{ spawn(`ls ${{req.query.a}}`, {options}); }});"
+            )
+        })
+        .collect();
+    let calls: Vec<&str> = calls.iter().map(String::as_str).collect();
+    for (extension, head) in [
+        ("cjs", "const { spawn } = require(\"child_process\");\nconst express = require(\"express\");\n"),
+        ("mts", "import { spawn } from \"node:child_process\";\nimport express from \"express\";\n"),
+    ] {
+        let found = codes_of(&directory, extension, head, &calls);
+        let reported = |codes: &[String]| codes.contains(&"SEC001".to_owned());
+        // A computed name and an accessor are not followed.
+        let expected = [true, true, true, true, false, false];
+        let found: Vec<bool> = found.iter().map(|(_, codes)| reported(codes)).collect();
+        assert_eq!(found, expected, "{extension}");
+    }
+}
+
 /// `child_process/` is the installed package of that name, and `child_process` is always the module of Node.js.
 #[test]
 fn a_package_with_the_name_of_a_module_is_another_library() {
