@@ -29,6 +29,10 @@ the source proves and stay silent about everything else, so they do not replace 
 [CodeQL](https://codeql.github.com/), a check of dependencies for known vulnerabilities, or a review. Kest cannot protect a check that the author of the code can remove or replace; see
 [where the trust is](docs/ci.md#where-the-trust-is).
 
+`kest check` writes nothing into the project. `kest build` writes where `outDir` and `declarationDir` say, as `tsc` does,
+and that can be outside of the project. Look at these settings, or use a container, before you build a project that you do
+not trust.
+
 ## How releases are made
 
 - GitHub builds them from a tag on `main`, without a build cache, twice, and compares the results.

@@ -15,6 +15,11 @@ Not released yet. This will be the first public release, after milestone M4. Pol
   The other rules did not change. Update the fingerprint for `--expect-policy`. [What to do](docs/adopting.md#from-policy-010-to-011).
 - Fixed: a call such as `spawn(command, { shell })`, with the option in its short form, stopped the whole check with an internal
   error (exit code 3) since policy 0.10.
+- Security: `kest build` and `kest baseline` no longer write through symbolic links. A project could bring links, such as
+  `dist/a.js.strict-new` or `.kest/lock`, with which building it changed files outside of it. `kest check` was not affected. If `.kest` itself is a
+  link, `build` now ends with exit code 3.
+- Fixed: a pipe or a terminal in the place of `strict-exceptions.json` or `strict-baseline.json` made Kest wait for ever. It is now
+  exit code 3.
 - A report that is cut at 50,000 findings now keeps every violation of the security rules before any other. Before, those in
   the last files by name could be missing. Exit code 3 and the limit are the same, and so is the policy.
 - Policy 0.10: SEC001 no longer takes every check for a good one. It works out whether a text with a command gets through, such

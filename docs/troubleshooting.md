@@ -80,6 +80,7 @@ line that starts with `incomplete:` names the project, the check and the reason.
 | No project was analyzed, or the project was not loaded | Fix the references or the configuration that the report names |
 | Not analyzed, because a project that it references could not be analyzed | Fix that project first |
 | A file or directory cannot be read | Give Kest the right to read it, or move it out of the project |
+| Cannot write `.kest`: it is a symbolic link | Kest does not write through links. Delete the link and run again |
 | The compiler did not say that it finished this | A fault in Kest. Please open an issue |
 | Time limit | Raise `--timeout`, in seconds. The default is 600 |
 | A function is too large to follow its promises | Split the function that the message names. No option raises this limit |

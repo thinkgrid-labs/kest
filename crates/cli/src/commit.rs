@@ -11,10 +11,11 @@
 //! says `incomplete`, and the next successful build replaces every file.
 //!
 //! The project can write to the record too. It is therefore only used to describe the output, never to decide which
-//! files to change or whether the project passes.
+//! files to change or whether the project passes. It can also bring symbolic links, so nothing here writes through one:
+//! otherwise a build of somebody else's project could change any file of the user.
 
 use std::fs;
-use std::io;
+use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 
 use kest_core::exceptions::{absolute, relative};
@@ -88,13 +89,19 @@ impl Store {
 
     fn write(&self, record: &Record) -> Result<(), String> {
         let text = serde_json::to_string_pretty(record).map_err(|error| format!("cannot write the record: {error}"))?;
-        let ignore = self.directory.join(".gitignore");
-        let prepare = || {
-            fs::create_dir_all(&self.directory)?;
-            if ignore.exists() { Ok(()) } else { fs::write(&ignore, "*\n") }
-        };
-        prepare().map_err(|error| describe(&self.directory, &error))?;
+        self.prepare()?;
         replace(&self.record, text.as_bytes())
+    }
+
+    /// Makes the directory of the record, which git ignores.
+    fn prepare(&self) -> Result<(), String> {
+        refuse_link(&self.directory)?;
+        let ignore = self.directory.join(".gitignore");
+        let ignored = fs::create_dir_all(&self.directory).and_then(|()| create(&ignore, b"*\n"));
+        match ignored {
+            Err(error) if error.kind() != io::ErrorKind::AlreadyExists => Err(describe(&self.directory, &error)),
+            _ => Ok(()),
+        }
     }
 
     /// Notes that the output on disk does not belong to the sources any more, and returns what it is.
@@ -121,8 +128,9 @@ impl Store {
         policy_fingerprint: &str,
         snapshot: &str,
     ) -> Result<Vec<String>, String> {
-        fs::create_dir_all(&self.directory).map_err(|error| describe(&self.directory, &error))?;
+        self.prepare()?;
         let lock = self.directory.join("lock");
+        refuse_link(&lock)?;
         let lock = fs::File::create(&lock).map_err(|error| describe(&lock, &error))?;
         // Released by the operating system when this process ends, however it ends.
         lock.try_lock().map_err(|error| format!("another build of this project is writing output ({error})"))?;
@@ -177,7 +185,7 @@ impl Store {
 /// Writes a small file in one step.
 pub(crate) fn replace(path: &Path, contents: &[u8]) -> Result<(), String> {
     let temporary = beside(path, "new");
-    fs::write(&temporary, contents)
+    write_new(&temporary, contents)
         .and_then(|()| fs::rename(&temporary, path))
         .inspect_err(|_| forget(&temporary))
         .map_err(|error| describe(path, &error))
@@ -247,7 +255,7 @@ fn stage(artifact: &Mount) -> Result<(), String> {
     }
     let temporary = beside(path, "new");
     let directory = path.parent().map_or(Ok(()), fs::create_dir_all);
-    directory.and_then(|()| fs::write(temporary, text)).map_err(|error| describe(path, &error))
+    directory.and_then(|()| write_new(&temporary, &text)).map_err(|error| describe(path, &error))
 }
 
 /// Moves the new file into place and the old one aside. Returns whether there was an old one.
@@ -275,6 +283,23 @@ fn beside(path: &Path, role: &str) -> PathBuf {
     let mut name = path.as_os_str().to_owned();
     name.push(format!(".strict-{role}"));
     PathBuf::from(name)
+}
+
+/// Writes a file that does not exist yet. A link in its place is an error, also one that leads nowhere.
+fn create(path: &Path, contents: &[u8]) -> io::Result<()> {
+    fs::File::create_new(path).and_then(|mut file| file.write_all(contents))
+}
+
+/// Writes a file under a temporary name. What a killed build left there is removed, and so is a link, but not what the
+/// link leads to.
+fn write_new(path: &Path, contents: &[u8]) -> io::Result<()> {
+    forget(path);
+    create(path, contents)
+}
+
+fn refuse_link(path: &Path) -> Result<(), String> {
+    let is_link = fs::symlink_metadata(path).is_ok_and(|data| data.is_symlink());
+    if is_link { Err(format!("cannot write `{}`: it is a symbolic link", path.display())) } else { Ok(()) }
 }
 
 fn forget(path: &Path) {
@@ -340,6 +365,45 @@ mod tests {
         for text in ["one", "two"] {
             Replaced::all(&artifacts(directory.path(), &[("a.js", text)])).ok().unwrap().discard();
             assert_eq!(listing(&directory.path().join("dist")), [("a.js".to_owned(), text.to_owned())]);
+        }
+    }
+
+    /// Whoever wrote the project chose the links. `victim` stands for any file of whoever builds it.
+    #[test]
+    #[cfg(unix)]
+    fn nothing_is_written_through_a_link() {
+        let names = [
+            "dist/a.js.strict-new",
+            "dist/a.js.strict-old",
+            "dist/a.js",
+            ".tool",
+            ".tool/lock",
+            ".tool/.gitignore",
+            ".tool/tsconfig.json.output.json",
+            ".tool/tsconfig.json.output.json.strict-new",
+        ];
+        for (name, exists) in names.into_iter().flat_map(|name| [(name, true), (name, false)]) {
+            let directory = tempfile::tempdir().unwrap();
+            let (project, victim) = (directory.path().join("project"), directory.path().join("victim"));
+            let link = project.join(name);
+            fs::create_dir_all(link.parent().unwrap()).unwrap();
+            if exists {
+                fs::write(&victim, "precious").unwrap();
+            }
+            std::os::unix::fs::symlink(&victim, &link).unwrap();
+            let store = Store::new("tool", &project.to_string_lossy(), "tsconfig.json");
+            let record = Record {
+                version: 1,
+                state: RecordState::Current,
+                verdict: String::new(),
+                policy_fingerprint: String::new(),
+                snapshot: String::new(),
+                files: vec![],
+            };
+            let new = artifacts(&project, &[("a.js", "new")]);
+            let written = store.write(&record).and_then(|()| Replaced::all(&new).map_err(|failure| failure.reason));
+            assert_eq!(written.is_err(), name == ".tool", "{name}: {:?}", written.err());
+            assert_eq!(fs::read_to_string(&victim).ok(), exists.then(|| "precious".to_owned()), "{name}");
         }
     }
 

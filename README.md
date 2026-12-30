@@ -244,7 +244,7 @@ TypeScript source + project configuration
                     |
                     v
      Mandatory policy + coverage checks
-              /                 \\
+              /                 \
        not verified           verified
               |                  |
        diagnostics          compile and write
