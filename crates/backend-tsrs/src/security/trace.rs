@@ -198,6 +198,9 @@ pub(super) struct Patch {
 
 pub(super) type Patches = Rc<Vec<Patch>>;
 
+/// A function of a library, as one file sees it: the file, the module, the names that lead to the object, its own name.
+pub(super) type Place = (P<SourceFile>, &'static str, Vec<&'static str>, &'static str);
+
 /// What gives a variable the value that a place reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Definition {
@@ -233,6 +236,8 @@ pub(super) struct Tracer<'a, 'c> {
     /// The files that call `require`, and whether they assign to it.
     replaced: Places<P<SourceFile>, bool>,
     pub(super) patched: Places<P<SourceFile>, Patches>,
+    /// Where a file first replaces a function of a library for certain.
+    pub(super) replacements: HashMap<Place, Option<P<Node>>>,
     pub(super) callers: Places<P<Node>, Rc<Vec<P<Node>>>>,
     pub(super) things: Places<(P<Node>, Scope), Option<Thing>>,
     /// What the checks at some place said to the texts that were tried there.
@@ -368,6 +373,7 @@ impl<'a, 'c> Tracer<'a, 'c> {
             uses: Places::default(),
             replaced: Places::default(),
             patched: Places::default(),
+            replacements: HashMap::new(),
             callers: Places::default(),
             things: Places::default(),
             answers: Places::default(),
