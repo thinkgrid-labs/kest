@@ -155,6 +155,23 @@ through code that it can read, and stays silent where it cannot tell. It is not 
 Neither rule goes by names or types. `execSync` counts only if it is the function of `node:child_process`, under whatever
 name, and `req` only if it is what the framework passes to a handler. A cast changes nothing.
 
+It makes no difference how a file loads the library:
+
+| | JavaScript | TypeScript |
+|---|---|---|
+| `import`, `import("...")`, `export ... from` | Yes | Yes |
+| `import name = require("...")` | | Yes |
+| `require("...")`, also with `const`, `let`, `var`, `{ exec: run }`, `.exec` or a second name | Yes | Only modules of Node.js |
+| The same with a `require` that `createRequire` made | Yes. Only modules of Node.js if it has another name | Only modules of Node.js |
+
+`require` counts only if it is the one of Node.js. A function or a parameter of that name is followed like any other, and after
+`require = ...` nothing that the file loads is known. A library also stops counting if its variable gets another
+value, if a second `var` declares it again, or if the file replaces the function, as in `https.request = mine` or
+`Object.assign(https, { request: mine })`. What was taken out of the library before that still counts.
+
+JavaScript is checked only if the project includes it, with `allowJs`. For JavaScript that is left out, see
+[COV001](#source-that-nothing-checks).
+
 #### SEC001: input that reaches a shell
 
 ```ts
@@ -338,12 +355,29 @@ SEC001 does not see input that
 - reaches a program that starts a shell by itself, or that takes it for an option, such as `git` or `tar`
 - is in JavaScript that sets its handlers on `module.exports`
 
+SEC001 and SEC002 do not see a library, or an option for it, that
+
+- another file of the project exports, if JavaScript loads that file with `const { run } = require("./shell")`. With
+  `import { run } from "./shell.js"`, a function or an object of that file is followed. **Look for this in review of
+  CommonJS projects**: a command in a helper file is found only if the input is in the same file
+- TypeScript loads with `const express = require("express")`. The compiler does not look for that package, and all that
+  comes from it is `any`. Write `import express = require("express")`, or `import`
+- is loaded under a name that is put together, with `module.require`, by a `require` that is passed on as an argument or that the
+  project declares itself, as in `declare const require: any`, or, unless it is a module of Node.js, by a `createRequire` for
+  another place than `import.meta.url` or `__filename`
+- gets into its variable on more than one way: `isPlain ? http : https`, `try` with another library in `catch`,
+  `({ exec } = require("child_process"))`, `{ exec = own } = ...`, or `...rest`
+- has the same name as another one in the same function, in a second block. The compiler knows only the first of them in JavaScript,
+  and reports a duplicate name
+
 SEC002 does not see
 
 - `tls.connect`, and libraries that are not in the list
 - a setting that is computed, such as `rejectUnauthorized: !isLocal`, or that comes from a file or the environment
 - `Object.assign(process.env, { ... })`, `https.globalAgent.options`, and the variable set outside of the program
 - `checkServerIdentity: () => undefined`, which accepts a valid certificate of another server
+- `process.env.NODE_TLS_REJECT_UNAUTHORIZED = "0"` where `process` is imported or loaded with `require` as a whole. The global
+  `process` and `import { env } from "node:process"` are seen
 - a setting that the code tests before it connects, or a connection whose certificate the code looks at itself
 
 These patterns are missed because of the compiler version in use:
@@ -354,6 +388,11 @@ These patterns are missed because of the compiler version in use:
 
 These are reported although they are fine:
 
+- SEC001 for a text that is made safe with `"'" + text.split("'").join("'\\''") + "'"`. Use `execFile`, which needs no quotes
+- SEC001 and SEC002 for a function of a library that is replaced where Kest cannot be sure of it: in **another** file, by a mocking
+  library, as in `sinon.stub(child_process, "exec")` or `jest.mock("child_process")`, or in a prototype. The
+  function may have been put back, and one file must not switch the rule off for all others
+- SEC002 for a `nodemailer` transport that never connects, because of `jsonTransport: true`
 - `(promise.catch)(handler)`, with the parentheses
 - `promise[name](async () => ...)` where `name` is `"finally"`
 - An async callback for a function with several overloads, one of which accepts a promise

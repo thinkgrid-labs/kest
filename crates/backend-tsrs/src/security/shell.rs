@@ -93,9 +93,13 @@ impl Tracer<'_, '_> {
                 if name.text() != "shell" {
                     return true;
                 }
-                let Some(shell) = property.initializer().filter(|_| property.kind() == Kind::PropertyAssignment) else {
-                    return false;
+                // Only some kinds of properties have a value. Asking a `{ shell }` for it panics.
+                let shell = match property.kind() {
+                    Kind::PropertyAssignment => property.initializer(),
+                    Kind::ShorthandPropertyAssignment => Some(name),
+                    _ => None,
                 };
+                let Some(shell) = shell else { return false };
                 core(shell).kind() == Kind::TrueKeyword
                     || self.fixed_text(shell).is_some_and(|shell| is_posix(&program(shell)))
             })
