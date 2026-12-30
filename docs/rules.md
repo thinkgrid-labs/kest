@@ -176,6 +176,7 @@ value, or if a second `var` declares it again.
 | The replacement always runs | It is a statement of its own, and not in a function, an `if` or a `try` |
 | It is written out | With `=`, `Object.assign`, `Object.defineProperty` or `Reflect.set`, and with the name of the function |
 | It reaches no library | The new function, and all that it uses, comes from the same file or is a plain global such as `Promise`. It does not use `this`, `import` or `require` |
+| Nobody gets the module | The file does not pass it to a function, or put it into another object or a list. Whoever has it could put the real function back |
 
 Everything else is still reported, such as a wrapper that writes a log and calls the real function, a stub that is only there
 `if (process.env.NODE_ENV === "test")`, or `jest.fn()`. What was taken out of the library before also still counts. For `Client`
@@ -371,6 +372,7 @@ SEC001 does not see input that
 
 SEC001 and SEC002 do not see a library, or an option for it, that
 
+- the file replaces with a function of its own while **another** file puts the real one back
 - another file of the project exports, if JavaScript loads that file with `const { run } = require("./shell")`. With
   `import { run } from "./shell.js"`, a function or an object of that file is followed. **Look for this in review of
   CommonJS projects**: a command in a helper file is found only if the input is in the same file

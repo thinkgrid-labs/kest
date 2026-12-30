@@ -609,7 +609,55 @@ impl Tracer<'_, '_> {
             is_replaced |= patch.is_certain
                 && end.is_none_or(|end| patch.object.pos().source_offset() < end.pos().source_offset());
         }
-        is_replaced
+        is_replaced && !self.is_handed_on(file, module, path)
+    }
+
+    /// Whether `file` gives the part of `module` that `path` leads to, or something around it, to code that could put the
+    /// real function back: as an argument, in another object or in a list. To take something out of it is fine.
+    fn is_handed_on(&mut self, file: P<SourceFile>, module: &str, path: &[&'static str]) -> bool {
+        let (mut found, mut nodes) = (Vec::new(), 0_usize);
+        below(file.as_node(), &mut |node| {
+            nodes = nodes.saturating_add(1);
+            if node.kind() == Kind::Identifier || node.kind() == Kind::CallExpression || is_access(node) {
+                found.push(node);
+            }
+            !tsrs_ast::is_type_node(node)
+        });
+        if !self.spend(nodes.div_ceil(16)) {
+            return true;
+        }
+        let patched = Rc::clone(&self.patches(file));
+        for value in found {
+            let mut whole = value;
+            while let Some(parent) = whole.parent().filter(|&parent| core(parent) == core(value)) {
+                whole = parent;
+            }
+            let Some(parent) = whole.parent() else { continue };
+            let is_fine = match parent.kind() {
+                // Another name for it is looked at as well, if it is known what the name stands for.
+                Kind::VariableDeclaration => parent
+                    .name()
+                    .is_none_or(|name| name == whole || name.kind() != Kind::Identifier || self.thing(name).is_some()),
+                Kind::BindingElement => parent.initializer() != Some(whole),
+                Kind::PropertyAssignment => parent.name() == Some(whole),
+                Kind::NewExpression => inside(parent) == Some(whole),
+                Kind::ExpressionStatement
+                | Kind::ImportClause
+                | Kind::ImportSpecifier
+                | Kind::NamespaceImport
+                | Kind::ImportEqualsDeclaration
+                | Kind::ExternalModuleReference => true,
+                _ => is_access(parent),
+            };
+            if is_fine || patched.iter().any(|patch| core(patch.object) == core(value)) {
+                continue;
+            }
+            let is_holder = matches!(self.thing(value), Some(Thing::Export(holder)) if holder.module == module && path.starts_with(&holder.names));
+            if is_holder {
+                return true;
+            }
+        }
+        false
     }
 
     /// Whether `value` can reach nothing but what this file makes itself and a few harmless globals. So it cannot call a

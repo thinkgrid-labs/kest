@@ -593,6 +593,13 @@ fn a_replacement_that_may_reach_the_library_hides_nothing() {
         "Object.defineProperty(cp, \"exec\", { value: cp.exec });",
         "Reflect.set(cp, \"exec\", cp.exec);",
         "const fake = FAKE;\nObject.defineProperties(fake, Object.getOwnPropertyDescriptors(cp.exec));\ncp.exec = fake;",
+        // Whoever gets the module can put the real function back.
+        "const real = cp.exec;\ncp.exec = FAKE;\nconst box = { cp };\nbox.cp.exec = real;",
+        "const real = cp.exec;\ncp.exec = FAKE;\nfor (const one of [cp]) one.exec = real;",
+        "const real = cp.exec;\ncp.exec = FAKE;\n(function () { this.exec = real; }).call(cp);",
+        "const real = cp.exec;\ncp.exec = FAKE;\nlet same;\nsame = cp;\nsame.exec = real;",
+        "cp.exec = FAKE;\nrequire(\"./restore\")(cp);",
+        "cp.exec = FAKE;\nrequire(\"./restore\")(require(\"child_process\"));",
     ];
     let shut = [
         "cp.exec = FAKE;",
@@ -608,6 +615,7 @@ fn a_replacement_that_may_reach_the_library_hides_nothing() {
         "Object.defineProperty(cp, \"exec\", { value: FAKE });",
         "Object.defineProperty(cp, \"exec\", { get: () => FAKE });",
         "Reflect.set(cp, \"exec\", FAKE);",
+        "const { execFile } = cp;\nconst same = cp;\nsame.exec = FAKE;\nsame.execSync(\"ls\");",
         "function a(command, done) { b(command, done); }\nfunction b(command, done) { command ? a(\"\", done) : done(null, \"\"); }\ncp.exec = a;",
     ];
     let required = "const app = require(\"express\")();\nconst cp = require(\"child_process\");\n";
@@ -636,6 +644,7 @@ fn a_replacement_that_may_reach_the_library_hides_nothing() {
         "const real = Client.prototype.connect;\nClient.prototype.connect = function () { return real.call(this); };",
         "Client.prototype.connect = function () { return this.open(); };",
         "if (process.env.TEST) Client.prototype.connect = async () => {};",
+        "Client.prototype.connect = async () => {};\nrequire(\"./restore\")(Client);",
     ];
     for (code, found) in is_reported("security-prototype", "cjs", head, client, &open, "SEC002") {
         assert!(found, "{code}");
