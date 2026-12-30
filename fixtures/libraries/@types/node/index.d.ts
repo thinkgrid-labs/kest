@@ -3,6 +3,8 @@ declare namespace NodeJS {
   interface Process { env: ProcessEnv; exit(code?: number): never }
 }
 declare var process: NodeJS.Process;
+declare var require: (name: string) => any;
+interface ImportMeta { url: string }
 declare var console: { log(...values: unknown[]): void; error(...values: unknown[]): void };
 interface Buffer extends Uint8Array { toString(encoding?: string): string }
 declare var Buffer: { from(text: string): Buffer }
@@ -30,6 +32,9 @@ declare module "node:util" { export * from "util" }
 
 declare module "process" { export const env: NodeJS.ProcessEnv }
 declare module "node:process" { export * from "process" }
+
+declare module "module" { export function createRequire(from: string): (name: string) => any }
+declare module "node:module" { export * from "module" }
 
 declare module "path" {
   const path: { join(...parts: string[]): string; resolve(...parts: string[]): string; normalize(path: string): string; sep: string };

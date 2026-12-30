@@ -31,25 +31,43 @@ export const all = [https, Agent, createServer, get, undici, Pool];
 
 /// Checks one project with a file for each case, and compares the security findings in each file.
 fn check_all(test: &str, head: &str, cases: &[&str], expected: &[&str]) {
-    let directory = scratch_with_libraries(test, &[]);
-    for (index, code) in cases.iter().enumerate() {
-        write(&directory, &format!("src/case{index}.ts"), &format!("{head}{code}\n"));
-    }
-    let (_, found) = report(&directory, &["check"]);
-    assert_eq!(found["error"], Value::Null, "{found:#}");
-    let mut codes: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
-    for one in found["diagnostics"].as_array().unwrap() {
-        let code = one["code"].as_str().unwrap();
-        assert_ne!(code, "TSC001", "the case is no valid program: {one:#}");
-        if code.starts_with("SEC") {
-            codes.entry(one["location"]["file"].as_str().unwrap()).or_default().push(code);
-        }
-    }
-    for (index, code) in cases.iter().enumerate() {
-        let codes = codes.remove(format!("src/case{index}.ts").as_str()).unwrap_or_default();
+    check_files(&scratch_with_libraries(test, &[]), "ts", head, cases, expected);
+}
+
+/// The same for files that end in `extension`.
+fn check_files(directory: &Path, extension: &str, head: &str, cases: &[&str], expected: &[&str]) {
+    for (code, codes) in codes_of(directory, extension, head, cases) {
+        assert!(!codes.contains(&"TSC001".to_owned()), "the case is no valid program: {code}");
+        let codes: Vec<&String> = codes.iter().filter(|code| code.starts_with("SEC")).collect();
         assert_eq!(codes, expected, "{code}");
     }
 }
+
+/// The codes that each case gets.
+fn codes_of<'a>(directory: &Path, extension: &str, head: &str, cases: &[&'a str]) -> Vec<(&'a str, Vec<String>)> {
+    for (index, code) in cases.iter().enumerate() {
+        write(directory, &format!("src/case{index}.{extension}"), &format!("{head}{code}\n"));
+    }
+    let (_, found) = report(directory, &["check"]);
+    assert_eq!(found["error"], Value::Null, "{found:#}");
+    let mut codes: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+    for one in found["diagnostics"].as_array().unwrap() {
+        let file = one["location"]["file"].as_str().unwrap_or_default();
+        codes.entry(file).or_default().push(one["code"].as_str().unwrap().to_owned());
+    }
+    let mut take = |index| codes.remove(format!("src/case{index}.{extension}").as_str()).unwrap_or_default();
+    cases.iter().enumerate().map(|(index, &code)| (code, take(index))).collect()
+}
+
+/// A project of `CommonJS` and ES modules in JavaScript and TypeScript.
+fn scratch_with_javascript(test: &str) -> std::path::PathBuf {
+    let config = r#"{ "compilerOptions": { "target": "es2022", "module": "nodenext", "lib": ["es2022"], "types": ["node"],
+        "allowJs": true, "noEmit": true }, "include": ["src"] }"#;
+    let own = "exports.request = (options) => options;\nexports.execSync = (text) => text;\n";
+    scratch_with_libraries(test, &[("tsconfig.json", config), ("package.json", "{}"), ("src/own.js", own)])
+}
+
+const LOOSE: &str = "{ host: \"a\", rejectUnauthorized: false }";
 
 #[test]
 fn input_that_reaches_a_shell_is_reported() {
@@ -370,6 +388,140 @@ fn a_setting_that_opens_no_connection_is_fine() {
         ],
         &[],
     );
+}
+
+/// `const name = require("library")` is an import for the compiler in JavaScript, and a variable in TypeScript.
+#[test]
+fn a_library_is_known_however_it_is_loaded() {
+    let tls = [
+        "const https = require(\"https\");\nhttps.request(LOOSE);",
+        "let https = require(\"node:https\");\nhttps.request(LOOSE);",
+        "var https = require(\"https\"), other = 1;\nhttps.request(LOOSE);",
+        "let https;\nhttps = require(\"https\");\nhttps.request(LOOSE);",
+        "const { request } = require(\"https\");\nrequest(LOOSE);",
+        "let { request } = require(\"https\");\nrequest(LOOSE);",
+        "var { get, request: go } = require(\"node:https\");\ngo(LOOSE);",
+        "const go = require(\"https\").request;\ngo(LOOSE);",
+        "require(\"https\").request(LOOSE);",
+        "const https = require(\"https\");\nconst same = https;\nsame.request(LOOSE);",
+        "const https = require(\"https\");\nconst { request } = https;\nrequest(LOOSE);",
+        // What is taken out first stays the function of the library, and `get` does not go through `request`.
+        "const https = require(\"https\");\nconst { request } = https;\nhttps.request = https.get;\nrequest(LOOSE);",
+        "const https = require(\"https\");\nhttps.request = https.get;\nhttps.get(LOOSE);",
+        "const { Agent } = require(\"https\");\nmodule.exports = new Agent({ rejectUnauthorized: false });",
+        "module.exports = () => { const https = require(\"https\"); https.request(LOOSE); };",
+        "exports.a = () => { const https = require(\"https\"); https.request(LOOSE); };\nexports.b = () => { const https = require(\"./own.js\"); return https; };",
+        "const { env } = require(\"process\");\nenv.NODE_TLS_REJECT_UNAUTHORIZED = \"0\";",
+    ]
+    .map(|code| code.replace("LOOSE", LOOSE));
+    let tls: Vec<&str> = tls.iter().map(String::as_str).collect();
+    let directory = scratch_with_javascript("security-required");
+    check_files(&directory, "js", "", &tls, &["SEC002"]);
+    check_files(&directory, "cjs", "", &tls, &["SEC002"]);
+    // TypeScript does not resolve packages that are loaded so, but the modules of Node.js need no resolving.
+    check_files(&scratch_with_javascript("security-required-ts"), "cts", "export {};\n", &tls[4..11], &["SEC002"]);
+    let created = "import { createRequire } from \"node:module\";\nconst require = createRequire(import.meta.url);\n";
+    check_files(&scratch_with_javascript("security-created"), "mjs", created, &tls[..9], &["SEC002"]);
+    let packages = [
+        "const { Pool } = require(\"pg\");\nmodule.exports = new Pool({ ssl: { rejectUnauthorized: false } });",
+        "const undici = require(\"undici\");\nmodule.exports = new undici.Agent({ connect: { rejectUnauthorized: false } });",
+    ];
+    check_files(&scratch_with_javascript("security-required-packages"), "js", "", &packages, &["SEC002"]);
+    let shell = [
+        "const { execSync } = require(\"child_process\");\nconst app = require(\"express\")();\napp.get(\"/x\", (req, res) => { res.send(execSync(\"ls \" + req.query.d)); });",
+        "const cp = require(\"node:child_process\"), express = require(\"express\");\nconst router = express.Router();\nrouter.get(\"/x\", (req, res) => { res.send(cp.execSync(`ls ${req.query.d}`)); });\nmodule.exports = router;",
+        "const run = require(\"util\").promisify(require(\"child_process\").exec);\nconst http = require(\"http\");\nhttp.createServer((req, res) => { run(\"ls \" + req.url).then(() => res.end(), () => res.end()); });",
+        "const { McpServer } = require(\"@modelcontextprotocol/sdk/server/mcp.js\");\nconst { execSync } = require(\"child_process\");\nconst { z } = require(\"zod\");\nconst server = new McpServer({ name: \"s\", version: \"1\" });\nserver.tool(\"x\", { h: z.string() }, async ({ h }) => ({ content: [{ type: \"text\", text: execSync(`ping ${h}`) }] }));",
+    ];
+    check_files(&scratch_with_javascript("security-required-shell"), "js", "", &shell, &["SEC001"]);
+}
+
+/// Without the types of Node.js, nothing declares `require`. It still loads libraries, unless the project defines it.
+#[test]
+fn require_needs_no_types() {
+    let directory = scratch_with_javascript("security-untyped");
+    let config = r#"{ "compilerOptions": { "module": "nodenext", "lib": ["es2022"], "types": [], "allowJs": true, "noEmit": true },
+        "include": ["src"] }"#;
+    write(&directory, "tsconfig.json", config);
+    write(
+        &directory,
+        "src/https.d.ts",
+        "declare module \"https\" { export function request(options: object): void }\n",
+    );
+    let use_it = format!("const https = require(\"https\");\nhttps.request({LOOSE});");
+    let own = format!("function require(name) {{ return {{ request: () => name }}; }}\n{use_it}");
+    for (code, codes) in codes_of(&directory, "cjs", "", &[&use_it, &own]) {
+        assert_eq!(codes.contains(&"SEC002".to_owned()), code == use_it, "{code}: {codes:?}");
+    }
+}
+
+/// `child_process/` is the installed package of that name, and `child_process` is always the module of Node.js.
+#[test]
+fn a_package_with_the_name_of_a_module_is_another_library() {
+    let directory = scratch_with_javascript("security-same-name");
+    let package = "{ \"name\": \"https\", \"version\": \"1.0.0\", \"main\": \"index.js\" }";
+    write(&directory, "node_modules/https/package.json", package);
+    write(&directory, "node_modules/https/index.js", "exports.request = (options) => options;\n");
+    let other = [
+        format!("const {{ request }} = require(\"https/\");\nrequest({LOOSE});"),
+        format!("require(\"https/index.js\").request({LOOSE});"),
+        format!("import(\"https/index.js\").then((https) => {{ https.request({LOOSE}); }}, () => {{}});"),
+    ];
+    let other: Vec<&str> = other.iter().map(String::as_str).collect();
+    check_files(&directory, "cjs", "", &other, &[]);
+    let own = format!("const {{ request }} = require(\"https\");\nrequest({LOOSE});");
+    check_files(&directory, "js", "", &[&own], &["SEC002"]);
+    // The packages of another directory can be others. The modules of Node.js are the same everywhere.
+    let elsewhere = "import { createRequire } from \"node:module\";\n\
+                     const require = createRequire(\"/stubs/index.js\");\n";
+    let package =
+        "const { Pool } = require(\"pg\");\nexport const pool = new Pool({ ssl: { rejectUnauthorized: false } });";
+    let directory = scratch_with_javascript("security-elsewhere");
+    check_files(&directory, "mjs", elsewhere, &[package], &[]);
+    check_files(&directory, "mjs", elsewhere, &[&own], &["SEC002"]);
+    let here = elsewhere.replace("\"/stubs/index.js\"", "import.meta.url");
+    check_files(&directory, "mjs", &here, &[package], &["SEC002"]);
+}
+
+/// None of these calls the library that it seems to call. Some are no valid programs for the compiler, which takes
+/// `let name = require(...)` for an import that nobody can assign to. Node.js runs them.
+#[test]
+fn what_only_looks_like_a_library_is_fine() {
+    let cases = [
+        // Another `require`.
+        "function require(name) { return { request: () => name }; }\nconst https = require(\"https\");\nhttps.request(LOOSE);",
+        "module.exports = (require) => { const https = require(\"https\"); https.request(LOOSE); };",
+        "{ const require = (name) => ({ request: () => name }); const https = require(\"https\"); https.request(LOOSE); }",
+        "require = (name) => ({ request: () => name });\nconst https = require(\"https\");\nhttps.request(LOOSE);",
+        // Another module, or one that is not known.
+        "const https = require(\"./own.js\");\nhttps.request(LOOSE);",
+        "const { request } = require(\"./own.js\");\nrequest(LOOSE);",
+        "const name = [\"ht\", \"tps\"].join(\"\");\nconst https = require(name);\nhttps.request(LOOSE);",
+        "const https = { request: (options) => options };\nhttps.request(LOOSE);",
+        // Another value for the same name.
+        "let https = require(\"https\");\nhttps = { request: (options) => options };\nhttps.request(LOOSE);",
+        "let https = require(\"https\");\nconst mock = () => { https = require(\"./own.js\"); };\nmock();\nhttps.request(LOOSE);",
+        "let { request } = require(\"https\");\nrequest = (options) => options;\nrequest(LOOSE);",
+        "var https = require(\"https\");\nvar https = require(\"./own.js\");\nhttps.request(LOOSE);",
+        "var https = require(\"https\");\nvar https = { request: (options) => options };\nhttps.request(LOOSE);",
+        "const { request = (options) => options } = require(\"https\");\nrequest(LOOSE);",
+        // Another function in the library.
+        "const https = require(\"https\");\nhttps.request = (options) => options;\nhttps.request(LOOSE);",
+        "const https = require(\"https\");\nhttps.request = (options) => options;\nconst { request } = https;\nrequest(LOOSE);",
+        "const https = require(\"https\");\nObject.assign(https, { request: (options) => options });\nhttps.request(LOOSE);",
+        "Object.defineProperty(require(\"https\"), \"request\", { value: (options) => options });\nconst { request } = require(\"https\");\nrequest(LOOSE);",
+        // The same name somewhere else. The compiler knows only one of the two in a function.
+        "const https = require(\"https\");\nmodule.exports = (https) => { https.request(LOOSE); };",
+        "if (process.env.A) { const https = require(\"https\"); https.get({ host: \"a\" }); } else { const https = require(\"./own.js\"); https.request(LOOSE); }",
+        "const https = { request: (options) => options };\n{ const https = require(\"https\"); https.get({ host: \"a\" }); }\nhttps.request(LOOSE);",
+    ]
+    .map(|code| code.replace("LOOSE", LOOSE));
+    let cases: Vec<&str> = cases.iter().map(String::as_str).collect();
+    for (test, extension, head) in [("security-other-js", "js", ""), ("security-other-ts", "cts", "export {};\n")] {
+        for (code, codes) in codes_of(&scratch_with_javascript(test), extension, head, &cases) {
+            assert!(!codes.iter().any(|code| code.starts_with("SEC")), "{extension}: {code}: {codes:?}");
+        }
+    }
 }
 
 const HELPER: &str =

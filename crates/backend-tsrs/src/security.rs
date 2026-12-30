@@ -121,10 +121,14 @@ pub(crate) fn examine(
     let mut tracer = Tracer::new(project, packages, context);
     let mut dangers = Vec::new();
     for &operation in operations {
+        let mut found = Vec::new();
         if operation.kind() == Kind::CallExpression {
-            dangers.extend(tracer.shell(operation));
+            found.extend(tracer.shell(operation));
         }
-        dangers.extend(tracer.unverified(operation));
+        found.extend(tracer.unverified(operation));
+        if !found.is_empty() && !tracer.is_patched(operation) {
+            dangers.append(&mut found);
+        }
         if tracer.is_spent() {
             break;
         }

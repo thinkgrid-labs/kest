@@ -184,6 +184,9 @@ pub(super) struct Uses {
 /// The values that a class assigns to its fields, with the names of the fields.
 pub(super) type Fields = Rc<Vec<(&'static str, P<Node>)>>;
 
+/// The objects in which a file replaces something, with its name if that is written out.
+pub(super) type Patches = Rc<Vec<(P<Node>, Option<&'static str>)>>;
+
 /// What gives a variable the value that a place reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Definition {
@@ -216,6 +219,9 @@ pub(super) struct Tracer<'a, 'c> {
     /// For each class, what its code assigns to the fields of `this`.
     pub(super) assigned: Places<P<Node>, Fields>,
     uses: Places<P<Symbol>, Rc<Uses>>,
+    /// The files that call `require`, and whether they assign to it.
+    replaced: Places<P<SourceFile>, bool>,
+    pub(super) patched: Places<P<SourceFile>, Patches>,
     pub(super) callers: Places<P<Node>, Rc<Vec<P<Node>>>>,
     pub(super) things: Places<(P<Node>, Scope), Option<Thing>>,
     /// What the checks at some place said to the texts that were tried there.
@@ -349,6 +355,8 @@ impl<'a, 'c> Tracer<'a, 'c> {
             symbols: Places::default(),
             assigned: Places::default(),
             uses: Places::default(),
+            replaced: Places::default(),
+            patched: Places::default(),
             callers: Places::default(),
             things: Places::default(),
             answers: Places::default(),
@@ -374,6 +382,7 @@ impl<'a, 'c> Tracer<'a, 'c> {
             self.names.clear();
             self.assigned.clear();
             self.uses.clear();
+            self.replaced.clear();
             self.callers.clear();
             self.things.clear();
             self.checking.clear();
@@ -1106,8 +1115,24 @@ impl<'a, 'c> Tracer<'a, 'c> {
         outer
     }
 
+    /// Whether the file of `callee` puts another function in the place of `require`.
+    pub(super) fn is_require_replaced(&mut self, callee: P<Node>) -> bool {
+        let Some(file) = tsrs_ast::get_source_file_of_node(callee) else { return false };
+        if let Some(&known) = self.replaced.get(&file) {
+            return known;
+        }
+        let symbol = self.symbol(callee);
+        let names = self.names_in(file);
+        let is_replaced = names.get("require").any(|name| {
+            self.spend(1);
+            name.text() == "require" && tsrs_ast::is_assignment_target(name) && self.symbol(name) == symbol
+        });
+        self.replaced.insert(file, is_replaced);
+        is_replaced
+    }
+
     /// The names in a file that can stand for a variable, by their text.
-    fn names_in(&mut self, file: P<SourceFile>) -> Rc<ByName> {
+    pub(super) fn names_in(&mut self, file: P<SourceFile>) -> Rc<ByName> {
         if let Some(known) = self.names.get(&file) {
             return Rc::clone(known);
         }

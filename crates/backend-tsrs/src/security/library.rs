@@ -5,11 +5,14 @@
 
 use std::rc::Rc;
 
-use tsrs_ast::{Kind, ModifierFlags, Node, SymbolFlags};
+use tsrs_ast::{Kind, ModifierFlags, Node, SourceFile, Symbol, SymbolFlags};
 use tsrs_core::P;
 
+use super::checks::is_inside;
 use super::project::last_name;
-use super::trace::{Argument, Fields, Scope, Tracer, argument, core, is_access, is_library, key, returned};
+use super::trace::{
+    ANY_KEY, Argument, Fields, Patches, Scope, Tracer, argument, core, is_access, is_library, key, returned,
+};
 use super::{MAX_CALLS, inside};
 use crate::behavior::{bare, below};
 
@@ -119,16 +122,19 @@ impl Tracer<'_, '_> {
     fn found_by_call(&mut self, call: P<Node>) -> Option<Thing> {
         let callee = core(inside(call)?);
         let is_import = callee.kind() == Kind::ImportKeyword;
-        if is_import || self.is_global(callee, "require") {
+        if is_import || self.is_require(callee) {
             let module = call.arguments().first().copied().filter(|&name| tsrs_ast::is_string_literal_like(name))?;
             return self.module(module);
         }
         match self.thing(callee) {
             // `createRequire(import.meta.url)("node:https")`.
-            Some(Thing::Made { export, members, .. }) if export.is("module", "createRequire") && members.is_empty() => {
+            Some(Thing::Made { export, by, members }) if export.is("module", "createRequire") && members.is_empty() => {
                 let module =
                     call.arguments().first().copied().filter(|&name| tsrs_ast::is_string_literal_like(name))?;
-                self.module(module)
+                let found = self.module(module)?;
+                // From another place, the same name can lead to another package, but never to another module of Node.js.
+                let is_node = matches!(&found, Thing::Export(export) if export.major.is_none());
+                (is_node || by.arguments().first().is_some_and(|&place| is_this_file(core(place)))).then_some(found)
             }
             Some(Thing::Export(export)) => {
                 if export.is("util", "promisify") {
@@ -149,11 +155,27 @@ impl Tracer<'_, '_> {
         }
     }
 
+    /// Whether `callee` is the `require` that Node.js gives to a file, and not a function that the project calls so.
+    fn is_require(&mut self, callee: P<Node>) -> bool {
+        if callee.kind() != Kind::Identifier || callee.text() != "require" {
+            return false;
+        }
+        // Without the types of Node.js nothing declares it. In JavaScript, the compiler then has a symbol for it that is
+        // used only if the name is not declared anywhere.
+        let is_own = |symbol: P<Symbol>| symbol.name() == "require" && symbol.declarations().is_empty();
+        let is_known = self.is_global(callee, "require") || self.symbol(callee).is_some_and(is_own);
+        is_known && !self.is_require_replaced(callee)
+    }
+
     /// What the variable, function, class or import `name` stands for.
     fn named(&mut self, name: P<Node>) -> Option<Thing> {
         let symbol = self.symbol(name)?;
         if symbol.flags().intersects(SymbolFlags::Alias) {
             let import = symbol.declarations().first().copied()?;
+            if matches!(import.kind(), Kind::VariableDeclaration | Kind::BindingElement) {
+                // A second declaration can give it another value.
+                return if symbol.declarations().len() == 1 { self.required(import, name) } else { None };
+            }
             return self.imported(import, name);
         }
         let declaration = symbol
@@ -163,6 +185,20 @@ impl Tracer<'_, '_> {
             .find(|declaration| declaration.kind() == Kind::FunctionDeclaration && declaration.body().is_some())
             .or_else(|| symbol.value_declaration())?;
         self.thing_of(declaration)
+    }
+
+    /// What `const name = require("library")` or `const { name } = require("library")` gives in JavaScript, where the
+    /// compiler takes both for an import. Only libraries: what another file of the project exports is not followed.
+    fn required(&mut self, declaration: P<Node>, name: P<Node>) -> Option<Thing> {
+        let variable = match declaration.kind() {
+            Kind::BindingElement => declaration.parent()?.parent()?,
+            _ => declaration,
+        };
+        // The name is known in the whole function, also outside of the block that a `const` or `let` is for.
+        let is_visible = !tsrs_ast::is_block_or_catch_scoped(variable)
+            || tsrs_ast::get_enclosing_block_scope_container(variable).is_some_and(|block| is_inside(name, block));
+        let is_library = is_visible && matches!(self.thing(variable.initializer()?), Some(Thing::Export(_)));
+        if is_library { self.thing_of(declaration) } else { None }
     }
 
     /// What an import gives.
@@ -219,6 +255,9 @@ impl Tracer<'_, '_> {
         let Some((module, major)) = self.packages.library(found, self.context.program) else {
             return (!found.contains("/node_modules/")).then_some(Thing::Module);
         };
+        if is_only_named_like_node(module) {
+            return None;
+        }
         Some(Thing::Export(Export { module, major: Some(major), names: Vec::new() }))
     }
 
@@ -235,7 +274,8 @@ impl Tracer<'_, '_> {
             outer = node.parent();
         }
         let file = tsrs_ast::get_source_file_of_node(declaration)?;
-        let (module, major) = self.packages.library(file.get().file_name(), self.context.program)?;
+        let library = self.packages.library(file.get().file_name(), self.context.program);
+        let (module, major) = library.filter(|&(module, _)| !is_only_named_like_node(module))?;
         Some(Thing::Export(Export { module, major: Some(major), names: vec![name] }))
     }
 
@@ -261,7 +301,11 @@ impl Tracer<'_, '_> {
                     return None;
                 }
                 let name = declaration.property_name_or_name().filter(|name| name.kind() == Kind::Identifier)?;
-                let holder = self.thing_of(pattern.parent()?)?;
+                let outer = pattern.parent()?;
+                if !tsrs_ast::is_part_of_parameter_declaration(declaration) && !self.keeps_its_value(declaration) {
+                    return None;
+                }
+                let holder = self.thing_of(outer)?;
                 self.part(holder, name.text())
             }
             Kind::Parameter => self.passed(declaration),
@@ -272,12 +316,47 @@ impl Tracer<'_, '_> {
 
     /// The only value that a variable ever gets.
     fn only_value(&mut self, variable: P<Node>) -> Option<P<Node>> {
-        if tsrs_ast::is_var_const(variable) {
+        let name = variable.name()?;
+        // For `let { name } = value`, each name has to keep its value by itself.
+        if tsrs_ast::is_var_const(variable) || name.kind() != Kind::Identifier {
             return variable.initializer();
         }
-        let (symbol, _) = self.declaration(variable.name().filter(|name| name.kind() == Kind::Identifier)?)?;
-        let uses = self.uses(symbol, variable);
-        uses.only_value(variable.initializer())
+        // The variable itself. For `let name = require("library")` in JavaScript, its declaration is the library.
+        let symbol = self.symbol(name)?;
+        if self.is_declared_again(variable) {
+            return None;
+        }
+        self.uses(symbol, variable).only_value(variable.initializer())
+    }
+
+    /// Whether nothing else is assigned to the variable of `declaration`, which has a value.
+    fn keeps_its_value(&mut self, declaration: P<Node>) -> bool {
+        let Some(name) = declaration.name().filter(|name| name.kind() == Kind::Identifier) else { return true };
+        if tsrs_ast::is_var_const(declaration) {
+            return true;
+        }
+        let Some(symbol) = self.symbol(name) else { return false };
+        !self.is_declared_again(declaration) && self.uses(symbol, declaration).is_constant()
+    }
+
+    /// Whether a second `var` in the same function declares the name again, and so can give it another value.
+    fn is_declared_again(&mut self, declaration: P<Node>) -> bool {
+        let Some(own) = declaration.name().filter(|_| !tsrs_ast::is_block_or_catch_scoped(declaration)) else {
+            return false;
+        };
+        let Some(file) = tsrs_ast::get_source_file_of_node(declaration) else { return false };
+        let home = self.unit(declaration);
+        let names = self.names_in(file);
+        names.get(own.text()).any(|name| {
+            name != own
+                && name.text() == own.text()
+                && name.parent().is_some_and(|other| {
+                    matches!(other.kind(), Kind::VariableDeclaration | Kind::BindingElement)
+                        && other.name() == Some(name)
+                        && !tsrs_ast::is_block_or_catch_scoped(other)
+                        && self.unit(other) == home
+                })
+        })
     }
 
     /// What callers pass for a parameter. One of them is enough: the code then runs with it.
@@ -474,6 +553,76 @@ impl Tracer<'_, '_> {
         self.uses(symbol, declaration).fields.iter().any(|(field, _)| field.keys.first() == Some(&name))
     }
 
+    /// Whether the file puts another function in the place of the one that `operation` calls, by an assignment or with
+    /// `Object.assign`, also under another name of the module. Asked only before something is reported. What another
+    /// file does is not looked at: nobody knows whether it runs first, and it must not hide what is wrong here.
+    pub(super) fn is_patched(&mut self, operation: P<Node>) -> bool {
+        let Some(callee) = inside(operation).map(core) else { return false };
+        let Some(Thing::Export(export)) = self.thing(callee) else { return false };
+        let Some((&own, path)) = export.names.split_last() else { return false };
+        let Some(file) = tsrs_ast::get_source_file_of_node(operation) else { return false };
+        // What was taken out of the module before stays what it was.
+        let taken = Some(callee).filter(|callee| callee.kind() == Kind::Identifier).and_then(|name| {
+            let place = self.symbol(name)?.declarations().first().copied()?;
+            match place.kind() {
+                Kind::ImportSpecifier => Some(file.as_node()),
+                Kind::VariableDeclaration if place.initializer().is_none() => None,
+                Kind::VariableDeclaration | Kind::BindingElement => {
+                    Some(place).filter(|&place| self.unit(place).is_some_and(|unit| unit.kind() == Kind::SourceFile))
+                }
+                _ => None,
+            }
+        });
+        self.patches(file).iter().any(|&(object, name)| {
+            name.is_none_or(|name| name == own)
+                && taken.is_none_or(|taken| object.pos().source_offset() < taken.pos().source_offset())
+                && matches!(self.thing(object), Some(Thing::Export(holder)) if holder.module == export.module && holder.names == path)
+        })
+    }
+
+    /// The objects in which a file replaces something, and its name. None if it can be anything, as with `Object.assign`.
+    /// `object[name] = value` proves nothing: it can also put the function back.
+    fn patches(&mut self, file: P<SourceFile>) -> Patches {
+        if let Some(known) = self.patched.get(&file) {
+            return Rc::clone(known);
+        }
+        let (mut nodes, mut found, mut calls) = (0_usize, Vec::new(), Vec::new());
+        below(file.as_node(), &mut |node| {
+            nodes = nodes.saturating_add(1);
+            if node.kind() == Kind::BinaryExpression {
+                let assignment = node.as_binary_expression();
+                let target = bare(assignment.left);
+                let is_written = is_access(target) && key(target) != ANY_KEY;
+                if is_written && tsrs_ast::is_assignment_operator(assignment.operator_token.kind()) {
+                    found.extend(inside(target).map(|object| (object, Some(key(target)))));
+                }
+            } else if node.kind() == Kind::CallExpression
+                && let Some(callee) = inside(node).map(core).filter(|&callee| is_access(callee))
+                && let Some(&object) = node.arguments().first()
+            {
+                let name = node.arguments().get(1).filter(|&&name| tsrs_ast::is_string_literal_like(name));
+                match key(callee) {
+                    "assign" | "defineProperties" => calls.push((callee, object, None)),
+                    "defineProperty" | "set" => calls.push((callee, object, name.map(|name| name.text()))),
+                    _ => {}
+                }
+            }
+            true
+        });
+        self.spend(nodes.checked_div(16).unwrap_or(nodes));
+        for (callee, object, name) in calls {
+            let is_known = inside(callee)
+                .map(core)
+                .is_some_and(|owner| self.is_global(owner, "Object") || self.is_global(owner, "Reflect"));
+            if is_known {
+                found.push((object, name));
+            }
+        }
+        let found = Rc::new(found);
+        self.patched.insert(file, Rc::clone(&found));
+        found
+    }
+
     /// All calls of a function in the project that are certain, in the order of the source.
     pub(super) fn callers(&mut self, function: P<Node>) -> Rc<Vec<P<Node>>> {
         if let Some(known) = self.callers.get(&function) {
@@ -556,6 +705,21 @@ impl Tracer<'_, '_> {
         }
         false
     }
+}
+
+/// `import.meta.url`, `__filename` or `__dirname`.
+fn is_this_file(place: P<Node>) -> bool {
+    match place.kind() {
+        Kind::PropertyAccessExpression => key(place) == "url" && inside(place).is_some_and(tsrs_ast::is_import_meta),
+        Kind::Identifier => matches!(place.text(), "__filename" | "__dirname"),
+        _ => false,
+    }
+}
+
+/// Whether an installed package has the name of a module of Node.js that starts commands or connects. `child_process/`
+/// loads such a package, and `child_process` never does.
+fn is_only_named_like_node(package: &str) -> bool {
+    matches!(package, "child_process" | "http" | "https" | "module" | "process")
 }
 
 /// The name of the module in the import that `part` belongs to.
