@@ -184,8 +184,19 @@ pub(super) struct Uses {
 /// The values that a class assigns to its fields, with the names of the fields.
 pub(super) type Fields = Rc<Vec<(&'static str, P<Node>)>>;
 
-/// The objects in which a file replaces something, with its name if that is written out.
-pub(super) type Patches = Rc<Vec<(P<Node>, Option<&'static str>)>>;
+/// Something that a file puts into an object that it did not make itself, such as a module.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Patch {
+    pub(super) object: P<Node>,
+    /// The name that it gets there. None if it can be any.
+    pub(super) name: Option<&'static str>,
+    /// What is put there. None if that is not written out.
+    pub(super) value: Option<P<Node>>,
+    /// Whether this happens every time that the file is loaded.
+    pub(super) is_certain: bool,
+}
+
+pub(super) type Patches = Rc<Vec<Patch>>;
 
 /// What gives a variable the value that a place reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

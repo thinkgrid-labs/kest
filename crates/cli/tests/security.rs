@@ -558,6 +558,145 @@ fn what_only_looks_like_a_library_is_fine() {
     }
 }
 
+/// The programs behind these cases were attacked at run time: in the first list a command or a connection gets through.
+#[test]
+fn a_replacement_that_may_reach_the_library_hides_nothing() {
+    const ROUTE: &str =
+        "\napp.get(\"/x\", (req, res) => { cp.exec(\"ls \" + req.query.d, (error, out) => { res.send(out); }); });";
+    const FAKE: &str = "(command, done) => { done(null, \"fake\"); }";
+    let is_reported = |test: &str, extension: &str, head: &str, tail: &str, cases: &[&str], rule: &str| {
+        let cases: Vec<String> = cases.iter().map(|code| code.replace("FAKE", FAKE) + tail).collect();
+        let cases: Vec<&str> = cases.iter().map(String::as_str).collect();
+        codes_of(&scratch_with_javascript(test), extension, head, &cases)
+            .into_iter()
+            .map(|(code, codes)| (code.to_owned(), codes.iter().any(|one| one == rule)))
+            .collect::<Vec<_>>()
+    };
+    let open = [
+        "cp.exec = cp.exec;",
+        "cp.exec = cp.exec.bind(cp);",
+        "const real = cp.exec;\ncp.exec = (command, done) => real(command, done);",
+        "const real = cp.exec;\ncp.exec = FAKE;\ncp.exec = real;",
+        "const real = { exec: cp.exec };\ncp.exec = FAKE;\nfor (const name of [\"exec\"]) cp[name] = real[name];",
+        "if (process.env.TEST) cp.exec = FAKE;",
+        "process.env.TEST && (cp.exec = FAKE);",
+        "const fake = () => { cp.exec = FAKE; };",
+        "cp.exec ??= FAKE;",
+        "cp.exec = (command, done) => { done(null, cp.execSync(command)); };",
+        "cp.exec = function (command, done) { done(null, this.execSync(command)); };",
+        "cp.exec = (command, done) => { done(null, require(\"child_process\").execSync(command)); };",
+        "const run = cp.execSync;\nconst inner = (command) => run(command);\ncp.exec = (command, done) => { done(null, inner(command)); };",
+        "Object.assign(cp, { label: \"commands\" });",
+        "const real = cp.exec;\nObject.assign(cp, { exec: (command, done) => real(command, done) });",
+        "const fakes = { exec: FAKE };\nfakes.exec = cp.exec;\nObject.assign(cp, fakes);",
+        "Object.defineProperty(cp, \"exec\", { writable: false });",
+        "Object.defineProperty(cp, \"exec\", { value: cp.exec });",
+        "Reflect.set(cp, \"exec\", cp.exec);",
+        "const fake = FAKE;\nObject.defineProperties(fake, Object.getOwnPropertyDescriptors(cp.exec));\ncp.exec = fake;",
+    ];
+    let shut = [
+        "cp.exec = FAKE;",
+        "{ cp.exec = FAKE; }",
+        "function off(command, done) { done(null, \"off\"); }\ncp.exec = off;",
+        "const calls = [];\ncp.exec = (command, done) => { calls.push(command); done(null, String(calls.length)); };",
+        "const fake = (run) => (...all) => run(...all);\ncp.exec = fake(FAKE);",
+        "const same = require(\"child_process\");\nsame.exec = FAKE;",
+        "cp.exec = (command, done) => { process.nextTick(() => done(null, \"\")); };",
+        "class Off extends Error { constructor() { super(\"off\"); this.name = \"Off\"; } }\ncp.exec = () => { throw new Off(); };",
+        "Object.assign(cp, { exec: FAKE });",
+        "const fakes = { exec: FAKE };\nObject.assign(cp, fakes);",
+        "Object.defineProperty(cp, \"exec\", { value: FAKE });",
+        "Object.defineProperty(cp, \"exec\", { get: () => FAKE });",
+        "Reflect.set(cp, \"exec\", FAKE);",
+        "function a(command, done) { b(command, done); }\nfunction b(command, done) { command ? a(\"\", done) : done(null, \"\"); }\ncp.exec = a;",
+    ];
+    let required = "const app = require(\"express\")();\nconst cp = require(\"child_process\");\n";
+    let imported = "import express from \"express\";\nimport cp from \"node:child_process\";\nconst app = express();\n";
+    for (test, extension, head) in
+        [("security-replaced", "cjs", required), ("security-replaced-import", "mjs", imported)]
+    {
+        // An ES module has no `require`.
+        let of = |cases: &[&'static str]| -> Vec<&'static str> {
+            cases.iter().copied().filter(|code| extension == "cjs" || !code.contains("require(")).collect()
+        };
+        for (code, found) in is_reported(test, extension, head, ROUTE, &of(&open), "SEC001") {
+            assert!(found, "{extension}: {code}");
+        }
+        for (code, found) in is_reported(test, extension, head, ROUTE, &of(&shut), "SEC001") {
+            assert!(!found, "{extension}: {code}");
+        }
+    }
+
+    // A client of `pg` connects only in `connect`, which it takes from the prototype.
+    let client = "\nmodule.exports = async () => { const client = new Client({ ssl: { rejectUnauthorized: false } }); await client.connect(); };";
+    let head = "const { Client } = require(\"pg\");\n";
+    let open = [
+        "",
+        "Client.prototype.query = async () => [];",
+        "const real = Client.prototype.connect;\nClient.prototype.connect = function () { return real.call(this); };",
+        "Client.prototype.connect = function () { return this.open(); };",
+        "if (process.env.TEST) Client.prototype.connect = async () => {};",
+    ];
+    for (code, found) in is_reported("security-prototype", "cjs", head, client, &open, "SEC002") {
+        assert!(found, "{code}");
+    }
+    let shut = [
+        "Client.prototype.connect = async () => {};",
+        "Client.prototype.connect = async function () { this.isFake = true; };",
+    ];
+    for (code, found) in is_reported("security-prototype-fake", "cjs", head, client, &shut, "SEC002") {
+        assert!(!found, "{code}");
+    }
+}
+
+/// `nodemailer` asks for `url` and `pool` first. Tried with versions 6 to 11: only what is fine here never connects.
+#[test]
+fn a_mail_that_is_only_written_opens_no_connection() {
+    const OFF: &str = "tls: { rejectUnauthorized: false }";
+    let fine = [
+        "createTransport({ jsonTransport: true, OFF });",
+        "createTransport({ OFF, streamTransport: true });",
+        "const options = { jsonTransport: true, OFF };\ncreateTransport(options);",
+    ];
+    let reported = [
+        "createTransport({ OFF });",
+        "createTransport({ pool: true, OFF });",
+        "createTransport({ jsonTransport: true, pool: true, OFF });",
+        "createTransport({ streamTransport: true, url: \"smtps://a\", OFF });",
+        "createTransport({ jsonTransport: false, OFF });",
+        "createTransport({ jsonTransport: Boolean(process.env.TEST), OFF });",
+        "createTransport({ jsonTransport: true, ...{ jsonTransport: false }, OFF });",
+        "createTransport(process.env.TEST ? { jsonTransport: true } : { OFF });",
+        "const options = { jsonTransport: true, OFF };\noptions.jsonTransport = false;\ncreateTransport(options);",
+        "const options = { jsonTransport: true, OFF };\nconst change = (it) => { it.jsonTransport = false; };\nchange(options);\ncreateTransport(options);",
+        "export const options = { jsonTransport: true, OFF };\ncreateTransport(options);",
+    ];
+    let written = |cases: &[&str]| cases.iter().map(|code| code.replace("OFF", OFF)).collect::<Vec<_>>();
+    let (fine, reported) = (written(&fine), written(&reported));
+    for (test, extension, head) in [
+        ("security-mail-required", "cjs", "const { createTransport } = require(\"nodemailer\");\n"),
+        ("security-mail-imported", "mjs", "import { createTransport } from \"nodemailer\";\n"),
+        ("security-mail-typed", "ts", "import { createTransport } from \"nodemailer\";\n"),
+        (
+            "security-mail-default",
+            "ts",
+            "import nodemailer from \"nodemailer\";\nconst { createTransport } = nodemailer;\n",
+        ),
+    ] {
+        let has_exports = extension != "cjs";
+        let of = |cases: &'_ [String]| -> Vec<String> {
+            cases.iter().filter(|code| has_exports || !code.contains("export ")).cloned().collect()
+        };
+        for (cases, expected) in [(of(&fine), &[][..]), (of(&reported), &["SEC002"][..])] {
+            let cases: Vec<&str> = cases.iter().map(String::as_str).collect();
+            for (code, codes) in codes_of(&scratch_with_javascript(test), extension, head, &cases) {
+                let found: Vec<&String> = codes.iter().filter(|code| code.starts_with("SEC")).collect();
+                assert_eq!(found, expected, "{test}: {code}");
+            }
+        }
+    }
+}
+
 const HELPER: &str =
     "import { execSync } from \"node:child_process\";\nexport const run = (command: string) => execSync(command);\n";
 

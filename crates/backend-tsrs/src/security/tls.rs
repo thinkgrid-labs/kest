@@ -84,6 +84,9 @@ impl Tracer<'_, '_> {
             }
         }
         let off = off?;
+        if export.module == "nodemailer" && self.only_writes_mail(node) {
+            return None;
+        }
         if self.is_unused(node) || self.checks_certificate(node) || self.is_spent() {
             return None;
         }
@@ -100,6 +103,44 @@ impl Tracer<'_, '_> {
             related: vec![(Role::TurnedOffHere, off)],
             causes: vec![Cause { what: name, place: off }],
         })
+    }
+
+    /// Whether `createTransport` certainly makes a transport that hands the mail back and never connects. It asks for `url`
+    /// and `pool` first, and both connect. The same in versions 6 to 11, whose code was read and tried.
+    fn only_writes_mail(&mut self, call: P<Node>) -> bool {
+        let Argument::Written(options) = argument(call, 0) else { return false };
+        let mut options = core(options);
+        if options.kind() == Kind::Identifier {
+            let Some((symbol, declaration)) = self.declaration(options) else { return false };
+            let uses = self.uses(symbol, declaration);
+            // Whoever else gets the object could change it.
+            let is_ours =
+                uses.is_constant() && uses.is_unchanged() && uses.reads.len() == 1 && !is_exported(declaration);
+            let Some(value) = declaration.initializer().filter(|_| is_ours) else { return false };
+            options = core(value);
+        }
+        if options.kind() != Kind::ObjectLiteralExpression {
+            return false;
+        }
+        let mut is_written = false;
+        for &property in options.properties() {
+            let name = property.name().filter(|name| name.kind() != Kind::ComputedPropertyName);
+            match name.map(|name| name.text()) {
+                None | Some("url" | "pool") => return false,
+                Some("jsonTransport" | "streamTransport") => {
+                    let value = Some(property).filter(|one| one.kind() == Kind::PropertyAssignment);
+                    if value
+                        .and_then(|one| one.initializer())
+                        .is_none_or(|value| core(value).kind() != Kind::TrueKeyword)
+                    {
+                        return false;
+                    }
+                    is_written = true;
+                }
+                Some(_) => {}
+            }
+        }
+        is_written
     }
 
     /// `process.env.NODE_TLS_REJECT_UNAUTHORIZED = "0"`.
@@ -515,13 +556,9 @@ impl Tracer<'_, '_> {
         {
             return false;
         }
-        let is_exported = parent
-            .parent()
-            .and_then(|list| list.parent())
-            .is_some_and(|statement| tsrs_ast::has_syntactic_modifier(statement, tsrs_ast::ModifierFlags::Export));
         let Some((symbol, _)) = parent.name().and_then(|name| self.declaration(name)) else { return false };
         let uses = self.uses(symbol, parent);
-        !is_exported && uses.is_unused()
+        !is_exported(parent) && uses.is_unused()
     }
 
     /// Whether the code around a connection reads the certificate, and so can check it by itself.
@@ -560,6 +597,12 @@ impl Tracer<'_, '_> {
         self.checking.insert(outer, checks);
         checks
     }
+}
+
+/// Whether the statement that declares `variable` also exports it.
+fn is_exported(variable: P<Node>) -> bool {
+    let statement = variable.parent().and_then(|list| list.parent());
+    statement.is_some_and(|statement| tsrs_ast::has_syntactic_modifier(statement, tsrs_ast::ModifierFlags::Export))
 }
 
 /// What two ways say together: one that turns the setting off is enough.

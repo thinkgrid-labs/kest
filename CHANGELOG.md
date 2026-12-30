@@ -5,14 +5,19 @@ The version of Kest and the version of its policy are separate. The policy chang
 
 ## 0.1.0
 
-Not released yet. This will be the first public release, after milestone M4. Policy 0.11, compiler tsrs 7.1.0 (TypeScript
+Not released yet. This will be the first public release, after milestone M4. Policy 0.12, compiler tsrs 7.1.0 (TypeScript
 7.1.2).
 
+- Policy 0.12: a file no longer hides a problem from SEC001 and SEC002 by assigning to a function of a library. Before,
+  `cp.exec = cp.exec`, a wrapper that writes a log, or a stub only for tests was enough. Now the replacement counts only if the
+  real function certainly cannot run any more. SEC002 no longer reports `nodemailer` with `jsonTransport` or
+  `streamTransport`, which never connect, or a `pg` client whose `connect` is replaced. The other rules did not change. Update the fingerprint for
+  `--expect-policy`. [What to do](docs/adopting.md#from-policy-010-to-012).
 - Policy 0.11: SEC001 and SEC002 know a library that JavaScript loads with `require`, as in
   `const { exec } = require("child_process")`. Before, they said nothing about such files. In TypeScript, they now also know modules
   of Node.js taken out with `let` or `var`. They no longer report a function that the same file replaced, with `Object.assign` or before
   it was taken out of the library, a `var` that is declared twice, or an installed package with the name of a module, such as `child_process/`.
-  The other rules did not change. Update the fingerprint for `--expect-policy`. [What to do](docs/adopting.md#from-policy-010-to-011).
+  The other rules did not change. Update the fingerprint for `--expect-policy`. [What to do](docs/adopting.md#from-policy-010-to-012).
 - Fixed: a call such as `spawn(command, { shell })`, with the option in its short form, stopped the whole check with an internal
   error (exit code 3) since policy 0.10.
 - A report that is cut at 50,000 findings now keeps every violation of the security rules before any other. Before, those in

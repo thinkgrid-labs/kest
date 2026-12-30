@@ -11,7 +11,7 @@ use tsrs_core::P;
 use super::checks::is_inside;
 use super::project::last_name;
 use super::trace::{
-    ANY_KEY, Argument, Fields, Patches, Scope, Tracer, argument, core, is_access, is_library, key, returned,
+    ANY_KEY, Argument, Fields, Patch, Patches, Scope, Tracer, argument, core, is_access, is_library, key, returned,
 };
 use super::{MAX_CALLS, inside};
 use crate::behavior::{bare, below};
@@ -94,8 +94,8 @@ impl Tracer<'_, '_> {
                     Thing::Other(other, _) if other.kind() != Kind::ObjectLiteralExpression => None,
                     holder => {
                         let name = key(value);
-                        // Somebody may have put another function in its place.
-                        if self.is_replaced(object, name) {
+                        // Somebody may have put another function in its place. For a library, `is_patched` looks closer.
+                        if !matches!(holder, Thing::Export(_)) && self.is_replaced(object, name) {
                             return None;
                         }
                         self.part(holder, name)
@@ -553,9 +553,10 @@ impl Tracer<'_, '_> {
         self.uses(symbol, declaration).fields.iter().any(|(field, _)| field.keys.first() == Some(&name))
     }
 
-    /// Whether the file puts another function in the place of the one that `operation` calls, by an assignment or with
-    /// `Object.assign`, also under another name of the module. Asked only before something is reported. What another
-    /// file does is not looked at: nobody knows whether it runs first, and it must not hide what is wrong here.
+    /// Whether the file certainly puts a function of its own in the place of the one that `operation` calls. Asked only
+    /// before something is reported. A replacement that may not run, or that may call the real function, proves nothing:
+    /// otherwise a wrapper that writes a log, or a stub for tests, would hide what is wrong. What another file does is
+    /// not looked at: nobody knows whether it runs first.
     pub(super) fn is_patched(&mut self, operation: P<Node>) -> bool {
         let Some(callee) = inside(operation).map(core) else { return false };
         let Some(Thing::Export(export)) = self.thing(callee) else { return false };
@@ -573,15 +574,144 @@ impl Tracer<'_, '_> {
                 _ => None,
             }
         });
-        self.patches(file).iter().any(|&(object, name)| {
-            name.is_none_or(|name| name == own)
-                && taken.is_none_or(|taken| object.pos().source_offset() < taken.pos().source_offset())
-                && matches!(self.thing(object), Some(Thing::Export(holder)) if holder.module == export.module && holder.names == path)
-        })
+        // Code outside of functions runs in the order of the source.
+        let is_at_once = self.unit(operation).is_some_and(|unit| unit.kind() == Kind::SourceFile);
+        let end = is_at_once.then_some(operation);
+        if self.is_put_in_place(file, export.module, path, own, taken.or(end)) {
+            return true;
+        }
+        // An object of this class connects only when `connect` is called, which it finds in the prototype then.
+        export.is("pg", "Client") && self.is_put_in_place(file, "pg", &["Client", "prototype"], "connect", end)
     }
 
-    /// The objects in which a file replaces something, and its name. None if it can be anything, as with `Object.assign`.
-    /// `object[name] = value` proves nothing: it can also put the function back.
+    /// Whether `file` certainly replaces `name` in the part of `module` that `path` leads to, before `end`.
+    fn is_put_in_place(
+        &mut self,
+        file: P<SourceFile>,
+        module: &str,
+        path: &[&'static str],
+        name: &str,
+        end: Option<P<Node>>,
+    ) -> bool {
+        let mut is_replaced = false;
+        for patch in self.patches(file).iter() {
+            if patch.name.is_some_and(|own| own != name) {
+                continue;
+            }
+            let is_here = matches!(self.thing(patch.object), Some(Thing::Export(holder)) if holder.module == module && holder.names == path);
+            if !is_here {
+                continue;
+            }
+            // Any other that may bring the real function back leaves it open which one is called.
+            if patch.name.is_none() || !patch.value.is_some_and(|value| self.is_own_work(value)) {
+                return false;
+            }
+            is_replaced |= patch.is_certain
+                && end.is_none_or(|end| patch.object.pos().source_offset() < end.pos().source_offset());
+        }
+        is_replaced
+    }
+
+    /// Whether `value` can reach nothing but what this file makes itself and a few harmless globals. So it cannot call a
+    /// function of a library, not even through another one of the file.
+    fn is_own_work(&mut self, value: P<Node>) -> bool {
+        const HARMLESS: [&str; 19] = [
+            "undefined",
+            "arguments",
+            "Array",
+            "Boolean",
+            "Buffer",
+            "Date",
+            "Error",
+            "JSON",
+            "Map",
+            "Math",
+            "Number",
+            "Object",
+            "Promise",
+            "Set",
+            "String",
+            "console",
+            "queueMicrotask",
+            "setImmediate",
+            "setTimeout",
+        ];
+        let (mut open, mut seen) = (vec![value], vec![value]);
+        while let Some(part) = open.pop() {
+            let (mut names, mut nodes, mut is_closed) = (Vec::new(), 0_usize, true);
+            let mut visit = |node: P<Node>| {
+                nodes = nodes.saturating_add(1);
+                match node.kind() {
+                    Kind::Identifier => {
+                        let is_key = node.parent().is_some_and(|parent| {
+                            (is_access(parent) || parent.kind() == Kind::PropertyAssignment)
+                                && parent.name() == Some(node)
+                        });
+                        if !is_key {
+                            names.push(node);
+                        }
+                    }
+                    Kind::ImportKeyword => is_closed = false,
+                    // `this` can be the module itself. To put something into it calls nothing.
+                    Kind::ThisKeyword => {
+                        is_closed &= node.parent().is_some_and(|field| {
+                            is_access(field) && key(field) != ANY_KEY && tsrs_ast::is_assignment_target(field)
+                        });
+                    }
+                    _ => {}
+                }
+                is_closed && !tsrs_ast::is_type_node(node)
+            };
+            if visit(part) {
+                below(part, &mut visit);
+            }
+            if !is_closed || !self.spend(nodes.div_ceil(16)) {
+                return false;
+            }
+            for name in names {
+                let Some(symbol) = self.symbol(name).filter(|_| self.spend(1)) else { return false };
+                let declarations = symbol.declarations();
+                if !declarations.is_empty()
+                    && declarations.iter().all(|&one| {
+                        let is_same_file =
+                            tsrs_ast::get_source_file_of_node(one) == tsrs_ast::get_source_file_of_node(part);
+                        is_same_file && seen.iter().any(|&known| is_inside(one, known))
+                    })
+                {
+                    continue;
+                }
+                let is_timer = name.text() == "process"
+                    && name.parent().is_some_and(|call| is_access(call) && key(call) == "nextTick");
+                let is_harmless = (is_timer || HARMLESS.contains(&name.text()))
+                    && (declarations.is_empty() || crate::promises::is_from_platform(symbol, self.context.program));
+                if is_harmless {
+                    continue;
+                }
+                let &[declaration] = declarations else { return false };
+                if symbol.flags().intersects(SymbolFlags::Alias) || is_library(self.context, declaration) {
+                    return false;
+                }
+                // Something else is put into it, which can be the real function.
+                let Some(file) = tsrs_ast::get_source_file_of_node(part) else { return false };
+                if self.patches(file).iter().any(|patch| self.symbol(core(patch.object)) == Some(symbol)) {
+                    return false;
+                }
+                let next = match declaration.kind() {
+                    Kind::FunctionDeclaration | Kind::ClassDeclaration => Some(declaration),
+                    Kind::VariableDeclaration => self.only_value(declaration),
+                    _ => None,
+                };
+                let Some(next) = next else { return false };
+                if !seen.contains(&next) {
+                    seen.push(next);
+                    open.push(next);
+                }
+            }
+        }
+        true
+    }
+
+    /// What a file puts into objects by an assignment or with `Object.assign`, `Object.defineProperty` and the like.
     fn patches(&mut self, file: P<SourceFile>) -> Patches {
         if let Some(known) = self.patched.get(&file) {
             return Rc::clone(known);
@@ -592,35 +722,53 @@ impl Tracer<'_, '_> {
             if node.kind() == Kind::BinaryExpression {
                 let assignment = node.as_binary_expression();
                 let target = bare(assignment.left);
-                let is_written = is_access(target) && key(target) != ANY_KEY;
-                if is_written && tsrs_ast::is_assignment_operator(assignment.operator_token.kind()) {
-                    found.extend(inside(target).map(|object| (object, Some(key(target)))));
+                let operator = assignment.operator_token.kind();
+                if is_access(target)
+                    && tsrs_ast::is_assignment_operator(operator)
+                    && let Some(object) = inside(target)
+                {
+                    found.push(Patch {
+                        object,
+                        name: Some(key(target)).filter(|&name| name != ANY_KEY),
+                        value: (operator == Kind::EqualsToken).then(|| assignment.right()),
+                        is_certain: always_runs(node),
+                    });
                 }
             } else if node.kind() == Kind::CallExpression
                 && let Some(callee) = inside(node).map(core).filter(|&callee| is_access(callee))
-                && let Some(&object) = node.arguments().first()
+                && matches!(key(callee), "assign" | "defineProperties" | "defineProperty" | "set")
             {
-                let name = node.arguments().get(1).filter(|&&name| tsrs_ast::is_string_literal_like(name));
-                match key(callee) {
-                    "assign" | "defineProperties" => calls.push((callee, object, None)),
-                    "defineProperty" | "set" => calls.push((callee, object, name.map(|name| name.text()))),
-                    _ => {}
-                }
+                calls.push((node, callee));
             }
             true
         });
         self.spend(nodes.checked_div(16).unwrap_or(nodes));
-        for (callee, object, name) in calls {
+        for (call, callee) in calls {
             let is_known = inside(callee)
                 .map(core)
                 .is_some_and(|owner| self.is_global(owner, "Object") || self.is_global(owner, "Reflect"));
             if is_known {
-                found.push((object, name));
+                let sources = call.arguments().iter().map(|&source| self.written_object(source)).collect::<Vec<_>>();
+                found.extend(put_by_call(call, key(callee), &sources));
             }
         }
         let found = Rc::new(found);
         self.patched.insert(file, Rc::clone(&found));
         found
+    }
+
+    /// `value`, or the object that is written out for it if it is a variable that nothing is put into.
+    fn written_object(&mut self, value: P<Node>) -> P<Node> {
+        let value = core(value);
+        let variable = self.symbol(value).filter(|symbol| !symbol.flags().intersects(SymbolFlags::Alias));
+        let Some((symbol, variable)) = variable.and_then(|symbol| Some((symbol, symbol.value_declaration()?))) else {
+            return value;
+        };
+        let is_plain = variable.kind() == Kind::VariableDeclaration
+            && !is_library(self.context, variable)
+            && self.uses(symbol, variable).fields.is_empty();
+        let object = if is_plain { self.only_value(variable).map(core) } else { None };
+        object.filter(|object| object.kind() == Kind::ObjectLiteralExpression).unwrap_or(value)
     }
 
     /// All calls of a function in the project that are certain, in the order of the source.
@@ -705,6 +853,64 @@ impl Tracer<'_, '_> {
         }
         false
     }
+}
+
+/// What `Object.assign`, `Object.defineProperty`, `Object.defineProperties` or `Reflect.set` puts into its first argument.
+/// `sources` are its arguments, with the objects behind variables.
+fn put_by_call(call: P<Node>, function: &str, sources: &[P<Node>]) -> Vec<Patch> {
+    let Some(&object) = call.arguments().first() else { return Vec::new() };
+    let is_certain = always_runs(call);
+    let put = |name, value| Patch { object, name, value, is_certain };
+    let third = sources.get(2).copied();
+    let name = sources.get(1).filter(|&&name| tsrs_ast::is_string_literal_like(name)).map(|name| name.text());
+    match function {
+        "set" => vec![put(name, third)],
+        "defineProperty" => {
+            // A description that only locks the property leaves the function where it is.
+            let value = third.and_then(|third| {
+                properties(third).into_iter().find(|(name, _)| matches!(name, Some("value" | "get")))?.1
+            });
+            vec![put(name, value)]
+        }
+        "assign" => sources
+            .iter()
+            .skip(1)
+            .flat_map(|&source| properties(source))
+            .map(|(name, value)| put(name, value))
+            .collect(),
+        _ => vec![put(None, None)],
+    }
+}
+
+/// The names and values in an object that is written out. Both are None for what is not.
+fn properties(object: P<Node>) -> Vec<(Option<&'static str>, Option<P<Node>>)> {
+    if object.kind() != Kind::ObjectLiteralExpression {
+        return vec![(None, None)];
+    }
+    let property = |property: P<Node>| {
+        let name = property.name().filter(|name| name.kind() != Kind::ComputedPropertyName);
+        let value = match property.kind() {
+            Kind::PropertyAssignment => property.initializer(),
+            Kind::ShorthandPropertyAssignment => name,
+            Kind::MethodDeclaration => Some(property),
+            _ => None,
+        };
+        (name.map(|name| name.text()), value)
+    };
+    object.properties().iter().map(|&one| property(one)).collect()
+}
+
+/// Whether `action` is a statement of its own that nothing but blocks surround, so that loading the file runs it.
+fn always_runs(action: P<Node>) -> bool {
+    let mut node = action;
+    while let Some(parent) = node.parent() {
+        match parent.kind() {
+            Kind::SourceFile => return true,
+            Kind::ExpressionStatement | Kind::Block | Kind::ParenthesizedExpression => node = parent,
+            _ => return false,
+        }
+    }
+    false
 }
 
 /// `import.meta.url`, `__filename` or `__dirname`.
