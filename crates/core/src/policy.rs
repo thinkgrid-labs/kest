@@ -173,7 +173,7 @@ pub fn conclude(
     if incomplete.is_empty() {
         standing.extend(accepted.unused());
     }
-    standing.sort_by(|a, b| a.sort_key().cmp(&b.sort_key()));
+    in_report_order(&mut standing);
     standing.dedup();
     let failed = has_errors(&standing);
     if !failed && incomplete.is_empty() {
@@ -231,8 +231,16 @@ fn gaps(analysis: &Analysis) -> Vec<Gap> {
 /// The diagnostics of `findings`, in report order and without repeats.
 #[must_use]
 pub fn diagnose_all<'a>(findings: impl IntoIterator<Item = &'a Finding>) -> Vec<Diagnostic> {
-    let mut diagnostics: Vec<Diagnostic> = findings.into_iter().map(diagnose).collect();
+    merged(findings.into_iter().map(diagnose).collect())
+}
+
+/// Not generic, so that the program has it once.
+fn in_report_order(diagnostics: &mut [Diagnostic]) {
     diagnostics.sort_by(|a, b| a.sort_key().cmp(&b.sort_key()));
+}
+
+fn merged(mut diagnostics: Vec<Diagnostic>) -> Vec<Diagnostic> {
+    in_report_order(&mut diagnostics);
     // One place can be reported by two rules, or in two projects that see different versions of a package. All of what
     // was seen counts, and a promise of unknown origin stays one.
     diagnostics.dedup_by(|next, kept| {

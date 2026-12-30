@@ -81,7 +81,8 @@ impl Store {
             Ok(data) if data.is_file() && data.len() <= MAX_RECORD => {}
             _ => return Earlier::Unreadable,
         }
-        let record = fs::read(&self.record).ok().and_then(|text| serde_json::from_slice(&text).ok());
+        // As text, like all other JSON here: reading it from bytes would put a second copy of the reader into the program.
+        let record = fs::read_to_string(&self.record).ok().and_then(|text| serde_json::from_str(&text).ok());
         record.map_or(Earlier::Unreadable, Earlier::Known)
     }
 

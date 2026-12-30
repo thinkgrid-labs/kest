@@ -202,8 +202,8 @@ pub(super) struct Tracer<'a, 'c> {
     pub(super) scope: Scope,
     frames: Vec<Frame>,
     known_frames: Places<(P<Node>, P<Node>, Scope), usize>,
-    wants: Vec<Vec<&'static str>>,
-    known_wants: HashMap<Vec<&'static str>, usize>,
+    wants: Vec<Rc<[&'static str]>>,
+    known_wants: HashMap<Rc<[&'static str]>, usize>,
     values: Places<(P<Node>, Scope), Value>,
     /// The values that are being worked out, with their level.
     active: Places<(P<Node>, Scope), usize>,
@@ -212,6 +212,7 @@ pub(super) struct Tracer<'a, 'c> {
     /// Values that lack what such an outer one adds. They are forgotten once that one is known.
     partial: Vec<(P<Node>, Scope)>,
     names: Places<P<SourceFile>, Rc<ByName>>,
+    symbols: Places<P<Node>, Option<P<Symbol>>>,
     /// For each class, what its code assigns to the fields of `this`.
     pub(super) assigned: Places<P<Node>, Fields>,
     uses: Places<P<Symbol>, Rc<Uses>>,
@@ -338,13 +339,14 @@ impl<'a, 'c> Tracer<'a, 'c> {
             scope: Scope::default(),
             frames: Vec::new(),
             known_frames: Places::default(),
-            wants: vec![Vec::new()],
-            known_wants: HashMap::from([(Vec::new(), 0)]),
+            wants: vec![Rc::default()],
+            known_wants: HashMap::new(),
             values: Places::default(),
             active: Places::default(),
             lowest: usize::MAX,
             partial: Vec::new(),
             names: Places::default(),
+            symbols: Places::default(),
             assigned: Places::default(),
             uses: Places::default(),
             callers: Places::default(),
@@ -431,15 +433,21 @@ impl<'a, 'c> Tracer<'a, 'c> {
 
     /// Runs `work` for the part of a value that `keys` lead to.
     pub(super) fn wanting<T>(&mut self, keys: Vec<&'static str>, work: impl FnOnce(&mut Self) -> T) -> T {
-        let next = self.wants.len();
-        let want = *self.known_wants.entry(keys).or_insert_with_key(|keys| {
-            self.wants.push(keys.clone());
-            next
-        });
+        let want = match self.known_wants.get(&keys[..]) {
+            // The first one is for the whole value.
+            _ if keys.is_empty() => 0,
+            Some(&known) => known,
+            None => {
+                let (keys, next) = (Rc::<[_]>::from(keys), self.wants.len());
+                self.wants.push(Rc::clone(&keys));
+                self.known_wants.insert(keys, next);
+                next
+            }
+        };
         self.within(Scope { want, ..self.scope }, work)
     }
 
-    pub(super) fn wanted(&self) -> Vec<&'static str> {
+    pub(super) fn wanted(&self) -> Rc<[&'static str]> {
         self.wants.get(self.scope.want).cloned().unwrap_or_default()
     }
 
@@ -595,7 +603,7 @@ impl<'a, 'c> Tracer<'a, 'c> {
         }
         keys.reverse();
         let mut want = keys.clone();
-        want.extend(self.wanted());
+        want.extend_from_slice(&self.wanted());
         if root.kind() == Kind::ThisKeyword {
             return match self.thing(node) {
                 Some(Thing::Other(value, scope)) if value != node => {
@@ -892,7 +900,7 @@ impl<'a, 'c> Tracer<'a, 'c> {
             }
         };
         let mut want = if is_rest { Vec::new() } else { vec![key] };
-        want.extend(self.wanted());
+        want.extend_from_slice(&self.wanted());
         let object = self.wanting(want, |tracer| tracer.declared(holder));
         let value = if is_rest {
             // The rest of an input is input, without what the pattern takes out. Of anything else, and of the rest as a
@@ -1060,13 +1068,20 @@ impl<'a, 'c> Tracer<'a, 'c> {
         if name.kind() != Kind::Identifier {
             return None;
         }
-        let symbol = self.context.checker.get_symbol_at_location_exported(name)?;
-        // `{ host }` as a property: the variable, not the property.
-        let shorthand = name.parent().filter(|parent| parent.kind() == Kind::ShorthandPropertyAssignment);
-        match shorthand {
-            Some(property) => self.context.checker.get_shorthand_assignment_value_symbol(Some(property)),
-            None => Some(symbol),
+        // The compiler goes through all scopes around the name each time.
+        if let Some(&known) = self.symbols.get(&name) {
+            return known;
         }
+        let found = self.context.checker.get_symbol_at_location_exported(name).and_then(|symbol| {
+            // `{ host }` as a property: the variable, not the property.
+            let shorthand = name.parent().filter(|parent| parent.kind() == Kind::ShorthandPropertyAssignment);
+            match shorthand {
+                Some(property) => self.context.checker.get_shorthand_assignment_value_symbol(Some(property)),
+                None => Some(symbol),
+            }
+        });
+        self.symbols.insert(name, found);
+        found
     }
 
     /// Whether `value` is the global called `name`.
