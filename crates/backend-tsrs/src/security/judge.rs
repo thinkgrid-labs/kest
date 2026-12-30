@@ -160,7 +160,28 @@ impl Probes {
     }
 }
 
-fn bit(index: usize) -> u64 {
+/// What is known about the checks at one place, for one input.
+#[derive(Clone)]
+pub(super) struct Answers {
+    input: Rc<Input>,
+    /// Which texts were tried, one bit each, and which of them got through.
+    tried: u64,
+    passing: u64,
+}
+
+impl Answers {
+    pub(super) fn keep(&mut self, count: usize) {
+        self.tried = kept(self.tried, self.passing, count);
+    }
+}
+
+/// Of the texts in `tried`, those whose answer still holds when values are worked out again: those that got through, and
+/// the first `count`. A value that a check looks at can be older than the other texts, and lack them.
+fn kept(tried: u64, passing: u64, count: usize) -> u64 {
+    tried & (bit(count).saturating_sub(1) | passing)
+}
+
+pub(super) fn bit(index: usize) -> u64 {
     u32::try_from(index).ok().and_then(|index| 1_u64.checked_shl(index)).unwrap_or(0)
 }
 
@@ -202,23 +223,44 @@ impl Tracer<'_, '_> {
         if looks.len() > CHECKS || target.form == Form::Cut || self.tries == 0 {
             return Part::Unknown;
         }
-        let passing = self.trying(|tracer| {
-            let (mut passing, mut index) = (0, 0_usize);
+        // While a check is tried, only what comes before it counts.
+        let place = (looks.to_vec(), self.aiming_at(None));
+        let known = self.answers.get(&place).and_then(|known| known.iter().find(|one| one.input.is_same(&target)));
+        let mut answers = known.cloned().unwrap_or_else(|| Answers { input: Rc::clone(&target), tried: 0, passing: 0 });
+        let lowest = std::mem::replace(&mut self.lowest, usize::MAX);
+        let outer = std::mem::take(&mut self.inputs);
+        self.trying(|tracer| {
+            let mut index = 0_usize;
+            // Whether all texts get through, if that does not depend on the text.
+            let mut always = None;
             // The checks can ask for more texts while they are tried.
             while let Some(text) = tracer.probes.get(index) {
                 let bit = bit(index);
-                let mut trial = Trial::new(Some(Rc::clone(&target)), index, text);
-                // While a check is tried, only what comes before it counts.
-                let scope = tracer.aiming_at(None);
-                let gets_past =
-                    |tracer: &mut Self| looks.iter().all(|&look| tracer.gets_past(look, VARIABLES, &mut trial));
-                if input.passing & bit != 0 && tracer.within(scope, gets_past) {
-                    passing |= bit;
+                if input.passing & bit & !answers.tried != 0 {
+                    let mut trial = Trial::new(Some(Rc::clone(&target)), index, text);
+                    let gets_past =
+                        |tracer: &mut Self| looks.iter().all(|&look| tracer.gets_past(look, VARIABLES, &mut trial));
+                    let is_through = always.unwrap_or_else(|| tracer.within(place.1, gets_past));
+                    if is_through {
+                        answers.passing |= bit;
+                    }
+                    if !trial.is_used {
+                        always = Some(is_through);
+                    }
+                    answers.tried |= bit;
                 }
                 index = index.saturating_add(1);
             }
-            passing
         });
+        self.inputs = outer;
+        let passing = answers.passing & input.passing;
+        // Within a value that is made from itself, the next answer can be another one.
+        if self.lowest == usize::MAX {
+            let known = self.answers.entry(place).or_default();
+            known.retain(|one| !one.input.is_same(&target));
+            known.push(answers);
+        }
+        self.lowest = self.lowest.min(lowest);
         if passing == 0 {
             return Part::Unknown;
         }
@@ -396,7 +438,7 @@ impl Tracer<'_, '_> {
 
 #[cfg(test)]
 mod tests {
-    use super::{AFTER_WORD, ALL, COMMAND, MOST, ON_A_LINE, Probes};
+    use super::{AFTER_WORD, ALL, COMMAND, MOST, ON_A_LINE, Probes, kept};
 
     #[test]
     fn what_a_check_asks_for_is_tried() {
@@ -423,6 +465,12 @@ mod tests {
         assert_eq!((1_u64 << MOST) & ALL, 1 << 63);
         assert_eq!(probes.example(0b10).as_deref(), Some(format!("/{COMMAND}").as_str()));
         assert_eq!(probes.example(0), None);
+    }
+
+    #[test]
+    fn a_no_of_a_late_text_is_not_kept() {
+        assert_eq!(kept(0b1_1111, 0b1_0010, 3), 0b1_0111);
+        assert_eq!(kept(0b1_1111, 0, MOST), 0b1_1111);
     }
 
     /// The claim that everything else here rests on.

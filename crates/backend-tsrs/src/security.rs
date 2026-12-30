@@ -16,6 +16,7 @@ mod judge;
 mod library;
 mod names;
 mod pattern;
+mod places;
 mod project;
 mod schema;
 mod shell;

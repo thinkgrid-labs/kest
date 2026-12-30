@@ -14,6 +14,7 @@ use tsrs_core::P;
 
 use super::entry::What;
 use super::inside;
+use super::judge::bit;
 use super::library::Thing;
 use super::pattern::Pattern;
 use super::trace::{Argument, Form, Input, Part, Tracer, Uses, argument, core, is_access, is_library, key};
@@ -71,11 +72,13 @@ pub(super) struct Trial {
     threw: bool,
     /// Whether the code went on although a promise failed or an answer was sent. Both can be noticed later.
     pub(super) goes_on_for_now: bool,
+    /// Whether anything asked for the text. If not, the outcome is the same for every other text.
+    pub(super) is_used: bool,
 }
 
 impl Trial {
     pub(super) const fn new(input: Option<Rc<Input>>, index: usize, text: Rc<str>) -> Self {
-        Self { input, index, text, bound: Vec::new(), depth: 0, threw: false, goes_on_for_now: false }
+        Self { input, index, text, bound: Vec::new(), depth: 0, threw: false, goes_on_for_now: false, is_used: false }
     }
 }
 
@@ -220,7 +223,7 @@ impl Tracer<'_, '_> {
     }
 
     /// A part of the text that has to be the same as a written one: a text with that part is worth a try.
-    fn suggest_same(&mut self, left: &Val, one: P<Node>, right: &Val, other: P<Node>, trial: &Trial) {
+    fn suggest_same(&mut self, left: &Val, one: P<Node>, right: &Val, other: P<Node>, trial: &mut Trial) {
         for (value, node, wanted) in [(left, one, right), (right, other, left)] {
             if let (Val::Text(value), Val::Text(wanted)) = (value, wanted)
                 && value != wanted
@@ -242,14 +245,27 @@ impl Tracer<'_, '_> {
     }
 
     /// Whether `node` is the input itself, unchanged.
-    fn is_input(&mut self, node: P<Node>, trial: &Trial) -> bool {
+    fn is_input(&mut self, node: P<Node>, trial: &mut Trial) -> bool {
         let Some(wanted) = &trial.input else { return false };
-        let value = self.wanting(Vec::new(), |tracer| tracer.value(node));
-        let [shape] = &value[..] else { return false };
-        let [Part::Outside(found)] = &shape[..] else { return false };
-        // What an earlier check keeps out does not get here.
-        let is_let_through = found.passing.checked_shr(u32::try_from(trial.index).unwrap_or(u32::MAX));
-        found.form == Form::Same && found.is_same(wanted) && is_let_through.is_some_and(|passing| passing & 1 == 1)
+        let place = (node, self.scope);
+        let passing = if let Some(&known) = self.inputs.get(&place) {
+            known
+        } else {
+            let value = self.wanting(Vec::new(), |tracer| tracer.value(node));
+            // What an earlier check keeps out does not get here.
+            let passing = match value.first().map(|shape| &shape[..]) {
+                Some([Part::Outside(found)])
+                    if value.len() == 1 && found.form == Form::Same && found.is_same(wanted) =>
+                {
+                    found.passing
+                }
+                _ => 0,
+            };
+            self.inputs.insert(place, passing);
+            passing
+        };
+        trial.is_used |= passing != 0;
+        passing & bit(trial.index) != 0
     }
 
     /// What a variable or a field holds.
