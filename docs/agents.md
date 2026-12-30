@@ -79,6 +79,7 @@ A hook can be skipped, and an agent can edit it. In CI, use the command from [th
 | A method without its object as the handler, `load().catch(log.add)` | **Not found.** Look for it in review |
 | `host as SafeHost`, or passing `host` through a function named `sanitize` that does nothing | SEC001 |
 | `rejectUnauthorized: false` in an object of its own, or under another name | SEC002 |
+| Assigning to the function of the library, `cp.exec = cp.exec`, or wrapping it | SEC001 or SEC002 |
 | A check that lets commands pass, such as `/./.test(host)`, a check of the length, or one whose answer nobody uses | SEC001 |
 | The same check where Kest cannot work it out: `new RegExp(...)`, a `switch`, a library, `replace` | **Not found.** Look for it in review |
 | Making one file so large that a check gives up, to hide a violation in another | Exit code 3. The violation is still reported |

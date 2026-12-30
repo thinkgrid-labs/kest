@@ -166,8 +166,21 @@ It makes no difference how a file loads the library:
 
 `require` counts only if it is the one of Node.js. A function or a parameter of that name is followed like any other, and after
 `require = ...` nothing that the file loads is known. A library also stops counting if its variable gets another
-value, if a second `var` declares it again, or if the file replaces the function, as in `https.request = mine` or
-`Object.assign(https, { request: mine })`. What was taken out of the library before that still counts.
+value, or if a second `var` declares it again.
+
+**A function of a library that the same file replaces** stops counting only if the real one certainly cannot run any more, as in
+`https.request = mine` or `Object.assign(https, { request: mine })`:
+
+| | |
+|---|---|
+| The replacement always runs | It is a statement of its own, and not in a function, an `if` or a `try` |
+| It is written out | With `=`, `Object.assign`, `Object.defineProperty` or `Reflect.set`, and with the name of the function |
+| It reaches no library | The new function, and all that it uses, comes from the same file or is a plain global such as `Promise`. It does not use `this`, `import` or `require` |
+| Nobody gets the module | The file does not pass it to a function, or put it into another object or a list. Whoever has it could put the real function back |
+
+Everything else is still reported, such as a wrapper that writes a log and calls the real function, a stub that is only there
+`if (process.env.NODE_ENV === "test")`, or `jest.fn()`. What was taken out of the library before also still counts. For `Client`
+of `pg`, a replaced `Client.prototype.connect` counts as well.
 
 JavaScript is checked only if the project includes it, with `allowJs`. For JavaScript that is left out, see
 [COV001](#source-that-nothing-checks).
@@ -243,7 +256,9 @@ as `ca`, or set `NODE_EXTRA_CA_CERTS`.
 The setting is reported only where it reaches a client: `request`, `get` and `Agent` of `node:https`, `undici` 5 to 8, `pg` 8,
 `ioredis` 5 and 6, `ws` 8 and `nodemailer` 6 to 11. An object that is never used, a value that is replaced before the
 connection, and a server that asks its clients for certificates are fine. So is `"0"` in the environment if the next
-statement takes it back.
+statement takes it back, and `createTransport` of `nodemailer` with `jsonTransport: true` or `streamTransport: true` written
+in its options. These only write the mail out. With `pool`, `url`, `...` or a computed value next to them, or if other code gets the
+options too, it is reported.
 
 A report does not say that somebody can attack the program. It says that this connection does not know whom it talks to. In a
 test against a local server that can be what you want. There is no setting for test directories: ask for an
@@ -357,6 +372,7 @@ SEC001 does not see input that
 
 SEC001 and SEC002 do not see a library, or an option for it, that
 
+- the file replaces with a function of its own while **another** file puts the real one back
 - another file of the project exports, if JavaScript loads that file with `const { run } = require("./shell")`. With
   `import { run } from "./shell.js"`, a function or an object of that file is followed. **Look for this in review of
   CommonJS projects**: a command in a helper file is found only if the input is in the same file
@@ -378,7 +394,9 @@ SEC002 does not see
 - `checkServerIdentity: () => undefined`, which accepts a valid certificate of another server
 - `process.env.NODE_TLS_REJECT_UNAUTHORIZED = "0"` where `process` is imported or loaded with `require` as a whole. The global
   `process` and `import { env } from "node:process"` are seen
-- a setting that the code tests before it connects, or a connection whose certificate the code looks at itself
+- a setting that the code tests before it connects, or that it hands to a function that may look at it, as in
+  `Object.assign(options, { port })`, or a connection whose certificate the code looks at itself
+- an object of a class of the project that extends one of the library, as in `class Database extends Client`
 
 These patterns are missed because of the compiler version in use:
 
@@ -390,9 +408,9 @@ These are reported although they are fine:
 
 - SEC001 for a text that is made safe with `"'" + text.split("'").join("'\\''") + "'"`. Use `execFile`, which needs no quotes
 - SEC001 and SEC002 for a function of a library that is replaced where Kest cannot be sure of it: in **another** file, by a mocking
-  library, as in `sinon.stub(child_process, "exec")` or `jest.mock("child_process")`, or in a prototype. The
-  function may have been put back, and one file must not switch the rule off for all others
-- SEC002 for a `nodemailer` transport that never connects, because of `jsonTransport: true`
+  library, as in `sinon.stub(child_process, "exec")` or `jest.mock("child_process")`, or in a prototype other than that of
+  `Client` of `pg`. The same goes for one that is replaced later, by a middleware, or with a `Proxy`. The function may have been put back, and one file must not switch the rule off for all others. If you
+  need such a test, accept [the single line](adopting.md#security-rules)
 - `(promise.catch)(handler)`, with the parentheses
 - `promise[name](async () => ...)` where `name` is `"finally"`
 - An async callback for a function with several overloads, one of which accepts a promise

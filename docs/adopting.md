@@ -34,7 +34,8 @@ This writes `strict-baseline.json`. From then on only new violations fail.
   added PRM003 and PRM004. Policy 0.7 finds more with PRM001, PRM002, PRM003 and COV001. Policy 0.8 finds less with
   PRM001. If an entry was only for that, run `kest baseline --shrink`. Policy 0.9 adds [SEC001 and SEC002](#security-rules).
   Policy 0.10 finds more with SEC001: input whose check lets commands through. No other rule changed, and existing entries
-  stay valid. Policy 0.11 finds more with SEC001 and SEC002 in files that load libraries with `require`, [see below](#from-policy-010-to-011).
+  stay valid. Policy 0.11 finds more with SEC001 and SEC002 in files that load libraries with `require`, and policy 0.12 in files
+  that replace a function of a library, [see below](#from-policy-010-to-012).
 - It ends on the given date, at most a year away.
 
 When the baseline is empty, delete it and drop `--migration`.
@@ -69,7 +70,7 @@ that with their full path, so for a package beside yours write `../other/src/ids
 
 ### Security rules
 
-SEC001 and SEC002 came with policy 0.9. SEC001 finds more since 0.10, and both do since 0.11. **Fix a finding if you can**: the fix is usually one line, and
+SEC001 and SEC002 came with policy 0.9. SEC001 finds more since 0.10, and both do since 0.11 and 0.12. **Fix a finding if you can**: the fix is usually one line, and
 `kest explain SEC001` shows it. A baseline can record them as well, but it means that the hole stays open until somebody
 closes it.
 
@@ -100,17 +101,18 @@ For a connection of a test that needs `rejectUnauthorized: false`, accept that l
 There is no setting that turns a security rule off, none for test directories, and none that names functions that make input
 safe. Kest could not check such a claim.
 
-#### From policy 0.10 to 0.11
+#### From policy 0.10 to 0.12
 
 Before 0.11, JavaScript that loaded a library with `const { exec } = require("child_process")` was checked by neither rule, and
-the report did not say so. A project of such files can now have findings that were always there.
+the report did not say so. Before 0.12, a file that assigned something to `child_process.exec` or `https.request` was not
+checked for that function, even if the real one still ran. Such projects can now have findings that were always there.
 
 1. Run `kest check` with the new version. New findings can only be SEC001 and SEC002, nearly all in `.js` and `.cjs` files.
 2. Fix them, or accept single lines as shown above. An existing baseline does not cover them, and nothing adds to it. If there are
    too many to fix now, write a new baseline.
 3. Run `kest baseline --shrink` if an entry is no longer used. That is rare: Kest no longer reports a library function that the
-   same file replaces before it takes it out, a `var` that is declared twice, or an installed package called `child_process` or
-   `https`.
+   same file [certainly replaces](rules.md#security), a `var` that is declared twice, an installed package called `child_process`
+   or `https`, or a `nodemailer` transport that only writes the mail out.
 4. Update the fingerprint for `--expect-policy`. `kest --version` prints it.
 
 Fingerprints of findings, the JSON report (version 3) and the exit codes are the same. All other entries stay valid.
