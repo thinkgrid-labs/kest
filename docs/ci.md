@@ -123,7 +123,7 @@ write to that copy.
 |---|---|---|
 | 0 | Passed. With `--migration` this can include baseline entries; read `strict` in the JSON report | Pass |
 | 1 | Every check finished, and there are violations | Fail |
-| 2 | Wrong options | Fail |
+| 2 | Wrong options, or no project configuration | Fail |
 | 3 | No verdict: a check did not finish. A crash, a limit, an unreadable file, a file that changed during the run, or errors that keep later checks from running | Fail. Never treat it as a pass |
 
 **3 comes before 1.** If one check finds violations and another does not finish, the code is 3. The report still lists every

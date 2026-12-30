@@ -137,7 +137,8 @@ Beside each project, `.kest/` holds a record of what is on disk:
 | `stale` | The last build failed. The output is from an earlier one |
 | `incomplete` | A build was interrupted while writing. Build again |
 
-New files are written next to their destination, compared with what was verified, and then moved into place. An error
+New files are written next to their destination, compared with what was verified, and then moved into place. They are always
+new files: a symbolic link that a project puts there is removed, not followed, and `.kest` itself must not be one. An error
 puts the old files back. If the process is killed in the middle, the record says `incomplete`; it is not repaired until
 the next build. Files from an earlier build that no longer have a source are reported, not deleted.
 
