@@ -1,0 +1,21 @@
+name: Qualify network names
+
+# Temporary, for the release of 0.1.0. Never merged.
+on:
+  push:
+    branches: [qualify/0.1.0-systems]
+
+permissions:
+  contents: read
+
+jobs:
+  network:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup show active-toolchain || rustup toolchain install
+      - run: cargo build --release --locked
+      - run: node qualify/network.mjs target/release/kest
