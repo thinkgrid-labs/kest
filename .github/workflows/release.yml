@@ -39,7 +39,7 @@ jobs:
     needs: verify
     uses: ./.github/workflows/dist.yml
 
-  # A draft: the owner looks at it and publishes it.
+  # A draft. It becomes public in the last job, when npm has everything and it works.
   github:
     needs: dist
     runs-on: ubuntu-24.04
@@ -68,18 +68,22 @@ jobs:
           awk -v head="## $version" 'index($0, head) == 1 { on = 1; next } /^## / { on = 0 } on' CHANGELOG.md > notes.md
           gh release create "$GITHUB_REF_NAME" dist/* --draft --verify-tag --title "Kest $version" --notes-file notes.md
 
-  # Trusted publishing: npm accepts the identity of this workflow, and there is no token. It can only be set up for
-  # packages that exist, so the first version is published by hand. See docs/releasing.md.
+  # Trusted publishing: npm accepts the identity of this workflow, and there is no token. While the variable is not set, the
+  # release ends with the draft. See docs/releasing.md. If this job fails, it can be started again: what npm has is compared.
   npm:
     if: vars.NPM_TRUSTED_PUBLISHING == 'true'
     needs: github
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 90
     environment: release
     permissions:
       contents: read
       id-token: write
+      attestations: read
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
@@ -88,16 +92,66 @@ jobs:
         with:
           name: dist
           path: dist
-      - name: Publish the programs first, then the package that needs them
+      - name: This workflow made the files, from this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          (cd dist && sha256sum --check SHA256SUMS)
-          version=${GITHUB_REF_NAME#v}
-          tag=latest; [[ "$version" == *-* ]] && tag=next
-          for platform in linux-x64 linux-arm64 darwin-x64 darwin-arm64 win32-x64 win32-arm64 cli; do
-            # So that a run that stopped halfway can be started again.
-            if npm view "@kest-sh/$platform@$version" version 2> /dev/null | grep -q .; then
-              echo "@kest-sh/$platform@$version is published already"
-            else
-              npm publish "./dist/kest-sh-$platform-$version.tgz" --access public --tag "$tag"
-            fi
+          for file in dist/*; do
+            gh attestation verify "$file" --repo "$GITHUB_REPOSITORY" --deny-self-hosted-runners \
+              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" --signer-digest "$GITHUB_SHA" \
+              --source-ref "$GITHUB_REF" --source-digest "$GITHUB_SHA"
           done
+      - run: node packaging/publish.mjs dist
+
+  # What npm serves now, installed as a user would.
+  smoke:
+    needs: npm
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-26-intel, macos-26, windows-2025, windows-11-arm]
+    name: smoke test on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist
+      - run: npm install --global pnpm@10.33.0 yarn@1.22.22
+      # Both only so that the test can cut off the network.
+      - if: runner.os == 'Linux'
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - if: runner.os == 'Windows'
+        run: netsh advfirewall set allprofiles state on
+      - run: node packaging/smoke.mjs dist --offline
+
+  public:
+    needs: smoke
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist
+      - name: The draft has exactly these files, and becomes public
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release download "$GITHUB_REF_NAME" --dir draft
+          diff -r dist draft
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then
+            gh release edit "$GITHUB_REF_NAME" --draft=false --prerelease --latest=false
+          else
+            gh release edit "$GITHUB_REF_NAME" --draft=false --latest
+          fi
