@@ -10,11 +10,16 @@
 //! An error in between puts the old files and the old record back. If the process is killed in between, the record still
 //! says `incomplete`, and the next successful build replaces every file.
 //!
+//! Only files that this run made are ever removed. Nobody can tell what a killed build left from a file of the user, so
+//! temporary files have a new name in each run, are never written over anything, and are removed by the list of those that
+//! were made, not by the list of destinations.
+//!
 //! The project can write to the record too. It is therefore only used to describe the output, never to decide which
 //! files to change or whether the project passes. It can also bring symbolic links, so nothing here writes through one:
 //! otherwise a build of somebody else's project could change any file of the user.
 
 use std::fs;
+use std::hash::{BuildHasher as _, RandomState};
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 
@@ -131,7 +136,9 @@ impl Store {
         self.prepare()?;
         let lock = self.directory.join("lock");
         refuse_link(&lock)?;
-        let lock = fs::File::create(&lock).map_err(|error| describe(&lock, &error))?;
+        // Only locked, so what is in it stays.
+        let options = fs::OpenOptions::new().write(true).create(true).truncate(false).open(&lock);
+        let lock = options.map_err(|error| describe(&lock, &error))?;
         // Released by the operating system when this process ends, however it ends.
         lock.try_lock().map_err(|error| format!("another build of this project is writing output ({error})"))?;
 
@@ -149,7 +156,9 @@ impl Store {
             files: files.collect(),
         };
         self.write(&record)?;
-        let replaced = match Replaced::all(Path::new(&self.base), artifacts) {
+        let replaced = Replaced::all(Path::new(&self.base), artifacts, &Names::new());
+        record.state = RecordState::Current;
+        let replaced = match replaced.and_then(|replaced| self.finish(replaced, &record)) {
             Ok(replaced) => replaced,
             Err(Failure { reason, restored: false }) => {
                 return Err(format!(
@@ -161,10 +170,16 @@ impl Store {
                 return Err(reason);
             }
         };
-        record.state = RecordState::Current;
-        self.write(&record)?;
         replaced.discard();
         Ok(self.orphans(&earlier, &record))
+    }
+
+    /// Notes that the output is in place. Without that note it is taken back.
+    fn finish(&self, replaced: Replaced, record: &Record) -> Result<Replaced, Failure> {
+        match self.write(record) {
+            Ok(()) => Ok(replaced),
+            Err(reason) => Err(Failure { reason, restored: replaced.undo() }),
+        }
     }
 
     fn put_back(&self, earlier: &Earlier) -> Result<(), String> {
@@ -184,11 +199,27 @@ impl Store {
 
 /// Writes a small file in one step.
 pub(crate) fn replace(path: &Path, contents: &[u8]) -> Result<(), String> {
-    let temporary = beside(path, "new");
-    write_new(&temporary, contents)
-        .and_then(|()| fs::rename(&temporary, path))
-        .inspect_err(|_| forget(&temporary))
+    let temporary = Names::new().beside(path, "new");
+    create(&temporary, contents)
+        .and_then(|()| fs::rename(&temporary, path).inspect_err(|_| forget(&temporary)))
         .map_err(|error| describe(path, &error))
+}
+
+/// The temporary names of one run. They are only unlikely to be taken. What makes them safe is that [`create`] refuses a
+/// name that is, also if two outputs turn out to be one file, as `A.js` and `a.js` can.
+struct Names(String);
+
+impl Names {
+    fn new() -> Self {
+        Self(format!("{:06x}", RandomState::new().hash_one(()) & 0xff_ffff))
+    }
+
+    /// A name next to `path`, such as `a.js.new-1f3a9c`.
+    fn beside(&self, path: &Path, role: &str) -> PathBuf {
+        let mut name = path.as_os_str().to_owned();
+        name.push(format!(".{role}-{}", self.0));
+        PathBuf::from(name)
+    }
 }
 
 struct Failure {
@@ -197,28 +228,34 @@ struct Failure {
     restored: bool,
 }
 
-/// Destinations that hold their new contents, each with the old file beside it if there was one.
-struct Replaced(Vec<(PathBuf, bool)>);
+/// Destinations that hold their new contents, each with the name under which the old file is kept, if there was one.
+struct Replaced(Vec<(PathBuf, Option<PathBuf>)>);
 
 impl Replaced {
-    fn all(base: &Path, artifacts: &[Mount]) -> Result<Self, Failure> {
-        for (index, artifact) in artifacts.iter().enumerate() {
-            if let Err(reason) = stage(base, artifact) {
-                for staged in artifacts.iter().take(index.saturating_add(1)) {
-                    forget(&beside(Path::new(&staged.path), "new"));
+    fn all(base: &Path, artifacts: &[Mount], names: &Names) -> Result<Self, Failure> {
+        // The new files that were made and are not in their place yet. Nothing else may be removed after an error.
+        let mut staged = Vec::with_capacity(artifacts.len());
+        for artifact in artifacts {
+            match stage(base, artifact, names) {
+                Ok(new) => staged.push((PathBuf::from(&artifact.path), new)),
+                Err(reason) => {
+                    for (_, new) in &staged {
+                        forget(new);
+                    }
+                    return Err(Failure { reason, restored: true });
                 }
-                return Err(Failure { reason, restored: true });
             }
         }
-        let mut done = Self(Vec::new());
-        for artifact in artifacts {
-            let path = PathBuf::from(&artifact.path);
-            match swap(&path) {
-                Ok(had_old) => done.0.push((path, had_old)),
+        let mut done = Self(Vec::with_capacity(staged.len()));
+        let mut staged = staged.into_iter();
+        while let Some((path, new)) = staged.next() {
+            match swap(&path, &new, names) {
+                Ok(old) => done.0.push((path, old)),
                 Err(Failure { reason, restored }) => {
                     let restored = done.undo() && restored;
-                    for artifact in artifacts {
-                        forget(&beside(Path::new(&artifact.path), "new"));
+                    forget(&new);
+                    for (_, new) in staged {
+                        forget(&new);
                     }
                     return Err(Failure { reason, restored });
                 }
@@ -227,75 +264,67 @@ impl Replaced {
         Ok(done)
     }
 
-    /// Puts every old file back, and returns whether that worked for all of them.
+    /// Puts every old file back, and returns whether that worked for all of them. An old file that cannot be put back stays
+    /// under its temporary name.
     fn undo(self) -> bool {
         let mut restored = true;
-        for (path, had_old) in self.0.into_iter().rev() {
-            let result = if had_old { fs::rename(beside(&path, "old"), &path) } else { fs::remove_file(&path) };
+        for (path, old) in self.0.into_iter().rev() {
+            let result = old.map_or_else(|| fs::remove_file(&path), |old| fs::rename(old, &path));
             restored &= result.is_ok();
         }
         restored
     }
 
     fn discard(self) {
-        for (path, had_old) in self.0 {
-            if had_old {
-                forget(&beside(&path, "old"));
-            }
+        for old in self.0.into_iter().filter_map(|(_, old)| old) {
+            forget(&old);
         }
     }
 }
 
-/// Copies a verified file beside its destination.
-fn stage(base: &Path, artifact: &Mount) -> Result<(), String> {
+/// Copies a verified file beside its destination, and returns its temporary name. After an error there is no such file.
+fn stage(base: &Path, artifact: &Mount, names: &Names) -> Result<PathBuf, String> {
     let path = Path::new(&artifact.path);
     refuse_linked_directories(base, path)?;
     let text = fs::read(&artifact.staged).map_err(|error| describe(path, &error))?;
     if sha256(&text) != artifact.sha256 {
         return Err(format!("cannot write `{}`: the compiled file changed after it was verified", path.display()));
     }
-    let temporary = beside(path, "new");
+    let new = names.beside(path, "new");
     let directory = path.parent().map_or(Ok(()), fs::create_dir_all);
-    directory.and_then(|()| write_new(&temporary, &text)).map_err(|error| describe(path, &error))
+    directory.and_then(|()| create(&new, &text)).map_err(|error| describe(path, &error))?;
+    Ok(new)
 }
 
-/// Moves the new file into place and the old one aside. Returns whether there was an old one.
-fn swap(path: &Path) -> Result<bool, Failure> {
-    let old = beside(path, "old");
+/// Moves the old file aside and `new` into its place. Returns the temporary name of the old one, if there was one.
+fn swap(path: &Path, new: &Path, names: &Names) -> Result<Option<PathBuf>, Failure> {
     let fail = |error: &io::Error, restored| Failure { reason: describe(path, error), restored };
-    let had_old = match fs::symlink_metadata(path) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+    let old = match fs::symlink_metadata(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
         Err(error) => return Err(fail(&error, true)),
         Ok(data) if data.is_dir() => return Err(fail(&io::ErrorKind::IsADirectory.into(), true)),
-        Ok(_) => true,
+        Ok(_) => Some(names.beside(path, "old")),
     };
-    if had_old {
-        fs::rename(path, &old).map_err(|error| fail(&error, true))?;
+    if let Some(old) = &old {
+        // A rename replaces what has the name already. So an empty file takes the name first, which fails if there is one.
+        create(old, b"")
+            .and_then(|()| fs::rename(path, old).inspect_err(|_| forget(old)))
+            .map_err(|error| fail(&error, true))?;
     }
-    fs::rename(beside(path, "new"), path).map_err(|error| {
-        let restored = !had_old || fs::rename(&old, path).is_ok();
+    fs::rename(new, path).map_err(|error| {
+        let restored = old.as_ref().is_none_or(|old| fs::rename(old, path).is_ok());
         fail(&error, restored)
     })?;
-    Ok(had_old)
+    Ok(old)
 }
 
-/// A temporary name next to `path`. It is always the same, so that the next build replaces what a killed one left.
-fn beside(path: &Path, role: &str) -> PathBuf {
-    let mut name = path.as_os_str().to_owned();
-    name.push(format!(".strict-{role}"));
-    PathBuf::from(name)
-}
-
-/// Writes a file that does not exist yet. A link in its place is an error, also one that leads nowhere.
+/// Writes a file that does not exist yet. A link in its place is an error, also one that leads nowhere. After an error,
+/// everything is as it was.
 fn create(path: &Path, contents: &[u8]) -> io::Result<()> {
-    fs::File::create_new(path).and_then(|mut file| file.write_all(contents))
-}
-
-/// Writes a file under a temporary name. What a killed build left there is removed, and so is a link, but not what the
-/// link leads to.
-fn write_new(path: &Path, contents: &[u8]) -> io::Result<()> {
-    forget(path);
-    create(path, contents)
+    let mut file = fs::File::create_new(path)?;
+    let written = file.write_all(contents);
+    drop(file);
+    written.inspect_err(|_| forget(path))
 }
 
 fn refuse_link(path: &Path) -> Result<(), String> {
@@ -312,8 +341,9 @@ fn refuse_linked_directories(base: &Path, path: &Path) -> Result<(), String> {
     directories.filter(|directory| !directory.as_os_str().is_empty()).try_for_each(refuse_link)
 }
 
+/// Removes a file that this run made. Never call it for one that only has a name as if it had.
 fn forget(path: &Path) {
-    // Usually it was never created or has been moved. What cannot be removed does no harm under its temporary name.
+    // What cannot be removed does no harm under its temporary name.
     let _nothing_to_do = fs::remove_file(path);
 }
 
@@ -347,6 +377,17 @@ mod tests {
         files
     }
 
+    fn record(state: RecordState) -> Record {
+        Record {
+            version: 1,
+            state,
+            verdict: "passed".into(),
+            policy_fingerprint: String::new(),
+            snapshot: String::new(),
+            files: vec![],
+        }
+    }
+
     #[test]
     fn a_failure_on_the_last_file_puts_every_old_file_back() {
         let directory = tempfile::tempdir().unwrap();
@@ -357,7 +398,7 @@ mod tests {
         // `c.js` is a directory, which is only noticed after `a.js` and `b.js` are in place.
         let new = artifacts(directory.path(), &[("a.js", "new a"), ("b.js", "new b"), ("c.js", "new c")]);
         assert!(
-            Replaced::all(directory.path(), &new)
+            Replaced::all(directory.path(), &new, &Names::new())
                 .is_err_and(|failure| failure.restored && failure.reason.contains("c.js"))
         );
         assert_eq!(listing(&dist), before);
@@ -369,7 +410,7 @@ mod tests {
         let new = artifacts(directory.path(), &[("a.js", "a"), ("b.js", "b")]);
         fs::write(&new[1].staged, "tampered").unwrap();
         assert!(
-            Replaced::all(directory.path(), &new)
+            Replaced::all(directory.path(), &new, &Names::new())
                 .is_err_and(|failure| failure.reason.contains("changed after it was verified"))
         );
         assert_eq!(listing(&directory.path().join("dist")), []);
@@ -379,7 +420,8 @@ mod tests {
     fn success_replaces_everything_and_leaves_no_temporary_files() {
         let directory = tempfile::tempdir().unwrap();
         for text in ["one", "two"] {
-            Replaced::all(directory.path(), &artifacts(directory.path(), &[("a.js", text)])).ok().unwrap().discard();
+            let new = artifacts(directory.path(), &[("a.js", text)]);
+            Replaced::all(directory.path(), &new, &Names::new()).ok().unwrap().discard();
             assert_eq!(listing(&directory.path().join("dist")), [("a.js".to_owned(), text.to_owned())]);
         }
     }
@@ -388,16 +430,7 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn nothing_is_written_through_a_link() {
-        let names = [
-            "dist/a.js.strict-new",
-            "dist/a.js.strict-old",
-            "dist/a.js",
-            ".tool",
-            ".tool/lock",
-            ".tool/.gitignore",
-            ".tool/tsconfig.json.output.json",
-            ".tool/tsconfig.json.output.json.strict-new",
-        ];
+        let names = ["dist/a.js", ".tool", ".tool/lock", ".tool/.gitignore", ".tool/tsconfig.json.output.json"];
         for (name, exists) in names.into_iter().flat_map(|name| [(name, true), (name, false)]) {
             let directory = tempfile::tempdir().unwrap();
             let (project, victim) = (directory.path().join("project"), directory.path().join("victim"));
@@ -408,17 +441,10 @@ mod tests {
             }
             std::os::unix::fs::symlink(&victim, &link).unwrap();
             let store = Store::new("tool", &project.to_string_lossy(), "tsconfig.json");
-            let record = Record {
-                version: 1,
-                state: RecordState::Current,
-                verdict: String::new(),
-                policy_fingerprint: String::new(),
-                snapshot: String::new(),
-                files: vec![],
-            };
             let new = artifacts(&project, &[("a.js", "new")]);
-            let written =
-                store.write(&record).and_then(|()| Replaced::all(&project, &new).map_err(|failure| failure.reason));
+            let written = store
+                .write(&record(RecordState::Current))
+                .and_then(|()| Replaced::all(&project, &new, &Names::new()).map_err(|failure| failure.reason));
             assert_eq!(written.is_err(), name == ".tool", "{name}: {:?}", written.err());
             assert_eq!(fs::read_to_string(&victim).ok(), exists.then(|| "precious".to_owned()), "{name}");
         }
@@ -435,8 +461,23 @@ mod tests {
         }
     }
 
+    /// Every file below `directory`, with its contents.
+    fn tree(directory: &Path) -> Vec<(PathBuf, String)> {
+        let mut found = Vec::new();
+        for entry in fs::read_dir(directory).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                found.extend(tree(&path));
+            } else {
+                found.push((path.clone(), fs::read_to_string(&path).unwrap()));
+            }
+        }
+        found.sort();
+        found
+    }
+
     #[test]
-    fn nothing_is_written_through_a_linked_directory() {
+    fn nothing_behind_a_linked_directory_is_written_or_removed() {
         // The link, the file that is built, and whether the link is the project's.
         let cases = [
             ("project/dist", "project/dist/a.js", true),
@@ -446,24 +487,114 @@ mod tests {
             ("project/.tool", "project/dist/a.js", true),
             ("project/other", "project/dist/a.js", false),
         ];
-        for (link, file, refused) in cases {
+        // Behind the link is the directory, or another link to it.
+        for ((link, file, refused), nested) in cases.into_iter().flat_map(|case| [(case, false), (case, true)]) {
             let directory = tempfile::tempdir().unwrap();
             let (project, victim) = (directory.path().join("project"), directory.path().join("victim"));
-            fs::create_dir_all(directory.path().join(link).parent().unwrap()).unwrap();
+            let link = directory.path().join(link.replace('/', std::path::MAIN_SEPARATOR_STR));
+            fs::create_dir_all(link.parent().unwrap()).unwrap();
             fs::create_dir_all(&project).unwrap();
             fs::create_dir(&victim).unwrap();
-            link_directory(&victim, &directory.path().join(link.replace('/', std::path::MAIN_SEPARATOR_STR)));
-            let store = Store::new("tool", &project.to_string_lossy(), "tsconfig.json");
+            if nested {
+                link_directory(&victim, &directory.path().join("between"));
+                link_directory(&directory.path().join("between"), &link);
+            } else {
+                link_directory(&victim, &link);
+            }
+            let path = directory.path().join(file).to_string_lossy().replace('\\', "/");
+            let names = Names("x".to_owned());
+            // Files of the user, with every name that this run could use.
+            for role in [None, Some("new"), Some("old")] {
+                let name = Path::new(&path).file_name().unwrap();
+                let inner = Path::new(&path).strip_prefix(&link).map_or(Path::new(""), |inner| inner.parent().unwrap());
+                let own = victim.join(inner).join(name);
+                fs::create_dir_all(own.parent().unwrap()).unwrap();
+                fs::write(role.map_or(own.clone(), |role| names.beside(&own, role)), "precious").unwrap();
+            }
+            let before = tree(&victim);
+            let mut new = artifacts(&project, &[("first.js", "first"), ("last.js", "last")]);
             let staged = directory.path().join("staged");
             fs::write(&staged, "new").unwrap();
-            let path = directory.path().join(file).to_string_lossy().replace('\\', "/");
-            let new = [Mount { path: path.clone(), staged, sha256: sha256(b"new") }];
+            // An earlier file is staged already when the link is found, and a later one is not yet.
+            new.insert(1, Mount { path: path.clone(), staged, sha256: sha256(b"new") });
+            for one in &mut new {
+                one.path = one.path.replace("project/dist/first.js", "project/first/first.js");
+            }
+            let store = Store::new("tool", &project.to_string_lossy(), "tsconfig.json");
             let written =
-                store.prepare().and_then(|()| Replaced::all(&project, &new).map_err(|failure| failure.reason));
-            assert_eq!(written.is_err(), refused, "{link}");
-            assert_eq!(Path::new(&path).is_file(), !refused, "{link}");
-            assert_eq!(fs::read_dir(&victim).unwrap().count(), 0, "{link}");
+                store.prepare().and_then(|()| Replaced::all(&project, &new, &names).map_err(|failure| failure.reason));
+            assert_eq!(written.is_err(), refused, "{link:?}");
+            assert_eq!(tree(&victim), before, "{link:?}");
+            assert_eq!(project.join("first/first.js").is_file(), !refused, "{link:?}");
+            if refused && project.join("first").is_dir() {
+                assert_eq!(listing(&project.join("first")), [], "{link:?}");
+            }
         }
+    }
+
+    /// The name is random, so this should never happen. If it does, nothing may be lost.
+    #[test]
+    fn a_file_with_a_temporary_name_is_left_alone() {
+        let names = Names("x".to_owned());
+        for taken in ["a.js.new-x", "b.js.new-x", "a.js.old-x", "b.js.old-x"] {
+            for is_link in [false, true] {
+                let directory = tempfile::tempdir().unwrap();
+                let (dist, victim) = (directory.path().join("dist"), directory.path().join("victim"));
+                fs::create_dir(&dist).unwrap();
+                fs::write(dist.join("a.js"), "old a").unwrap();
+                fs::write(dist.join("b.js"), "old b").unwrap();
+                fs::write(&victim, "precious").unwrap();
+                if is_link && cfg!(unix) {
+                    #[cfg(unix)]
+                    std::os::unix::fs::symlink(&victim, dist.join(taken)).unwrap();
+                } else {
+                    fs::write(dist.join(taken), "precious").unwrap();
+                }
+                let before = listing(&dist);
+                let new = artifacts(directory.path(), &[("a.js", "new a"), ("b.js", "new b")]);
+                assert!(
+                    Replaced::all(directory.path(), &new, &names).is_err_and(|failure| failure.restored),
+                    "{taken}"
+                );
+                assert_eq!(listing(&dist), before, "{taken}");
+                assert_eq!(fs::read_to_string(&victim).unwrap(), "precious", "{taken}");
+            }
+        }
+    }
+
+    /// Two outputs can be one file under two names, such as `A.js` and `a.js` on macOS. One of them would be lost.
+    #[test]
+    fn two_outputs_that_are_one_file_are_refused() {
+        let directory = tempfile::tempdir().unwrap();
+        let new = artifacts(directory.path(), &[("a.js", "one"), ("a.js", "two")]);
+        assert!(Replaced::all(directory.path(), &new, &Names::new()).is_err_and(|failure| failure.restored));
+        assert_eq!(listing(&directory.path().join("dist")), []);
+    }
+
+    /// Such as on a full disk, where the files fit and the last note does not.
+    #[test]
+    fn output_is_taken_back_if_the_record_cannot_be_written() {
+        let directory = tempfile::tempdir().unwrap();
+        let (base, dist) = (directory.path(), directory.path().join("dist"));
+        fs::create_dir(&dist).unwrap();
+        fs::write(dist.join("a.js"), "old a").unwrap();
+        let store = Store::new("tool", &base.to_string_lossy(), "tsconfig.json");
+        fs::create_dir_all(&store.record).unwrap();
+        let before = listing(&dist);
+        let replaced = Replaced::all(base, &artifacts(base, &[("a.js", "a"), ("b.js", "b")]), &Names::new());
+        assert_eq!(fs::read_to_string(dist.join("b.js")).unwrap(), "b");
+        assert!(store.finish(replaced.ok().unwrap(), &record(RecordState::Current)).is_err_and(|one| one.restored));
+        assert_eq!(listing(&dist), before);
+        assert_eq!(listing(&store.directory), [(".gitignore".to_owned(), "*\n".to_owned())]);
+    }
+
+    #[test]
+    fn a_small_file_that_cannot_be_replaced_leaves_nothing_behind() {
+        let directory = tempfile::tempdir().unwrap();
+        fs::create_dir(directory.path().join("file")).unwrap();
+        fs::write(directory.path().join("file.strict-new"), "precious").unwrap();
+        assert!(replace(&directory.path().join("file"), b"new").is_err());
+        assert_eq!(listing(directory.path()), [("file.strict-new".to_owned(), "precious".to_owned())]);
     }
 
     /// The directory that holds the project can be reached through a link, and the output can be beside the project.
@@ -483,14 +614,6 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let store = Store::new("tool", &directory.path().to_string_lossy(), "tsconfig.json");
         assert_eq!(store.mark_stale(), Ok(None));
-        let record = |state| Record {
-            version: 1,
-            state,
-            verdict: "passed".into(),
-            policy_fingerprint: String::new(),
-            snapshot: String::new(),
-            files: vec![],
-        };
         store.write(&record(RecordState::Incomplete)).unwrap();
         assert_eq!(store.mark_stale(), Ok(Some(OutputState::Incomplete)));
         store.write(&record(RecordState::Current)).unwrap();
