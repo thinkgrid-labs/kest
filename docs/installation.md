@@ -1,7 +1,7 @@
 # Installing Kest
 
-> **Not published yet.** The packages `@kest-sh/cli` and the archives come with version 0.1.0, which is planned after
-> milestone M4. See the [roadmap](roadmap.md). Until then, build Kest [from source](#from-source).
+> The first public version is 0.1.0. [Releases](https://github.com/thinkgrid-labs/kest/releases) lists what is published. As long as
+> 0.1.0 is not there, the packages and archives below do not exist: build Kest [from source](#from-source).
 
 ## From source
 
@@ -17,8 +17,6 @@ kest --version
 In your project, write `kest check` where the guides say `npx kest check`.
 
 ## With a package manager
-
-From version 0.1.0 on:
 
 ```bash
 npm install -D @kest-sh/cli     # npx kest check
@@ -42,8 +40,8 @@ installation, so `--ignore-scripts` works. `--omit=optional` and `--no-optional`
 
 ## Without Node.js
 
-From version 0.1.0 on, each [release](https://github.com/thinkgrid-labs/kest/releases) has an archive with the program for each platform. It is
-one file and needs nothing else.
+Each [release](https://github.com/thinkgrid-labs/kest/releases) has an archive with the program for each platform. It is one
+file and needs nothing else.
 
 ```bash
 version=0.1.0 platform=linux-x64
@@ -76,13 +74,18 @@ Every release is installed and run on these before it is published. Others may w
 
 The Linux programs are static. They need no particular C library, so there are no separate packages for Alpine.
 
-## Updating
+## Removing
 
-From source, run `git pull` and `cargo install` again. Once the packages exist:
+`npm uninstall @kest-sh/cli` removes the script and the program. In each project that was built, also delete `.kest/`, which git
+ignores. Kest keeps nothing else on the machine.
+
+## Updating
 
 ```bash
 npm install -D @kest-sh/cli@latest
 ```
+
+From source, run `git pull` and `cargo install` again.
 
 A new version can report more than the old one. The [changelog](../CHANGELOG.md) says when the policy changed. While you
 use a baseline, see [adopting](adopting.md#2-record-what-is-there). If CI uses `--expect-policy`, update the fingerprint in

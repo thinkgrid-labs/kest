@@ -149,7 +149,7 @@ impl Store {
             files: files.collect(),
         };
         self.write(&record)?;
-        let replaced = match Replaced::all(artifacts) {
+        let replaced = match Replaced::all(Path::new(&self.base), artifacts) {
             Ok(replaced) => replaced,
             Err(Failure { reason, restored: false }) => {
                 return Err(format!(
@@ -201,9 +201,9 @@ struct Failure {
 struct Replaced(Vec<(PathBuf, bool)>);
 
 impl Replaced {
-    fn all(artifacts: &[Mount]) -> Result<Self, Failure> {
+    fn all(base: &Path, artifacts: &[Mount]) -> Result<Self, Failure> {
         for (index, artifact) in artifacts.iter().enumerate() {
-            if let Err(reason) = stage(artifact) {
+            if let Err(reason) = stage(base, artifact) {
                 for staged in artifacts.iter().take(index.saturating_add(1)) {
                     forget(&beside(Path::new(&staged.path), "new"));
                 }
@@ -247,8 +247,9 @@ impl Replaced {
 }
 
 /// Copies a verified file beside its destination.
-fn stage(artifact: &Mount) -> Result<(), String> {
+fn stage(base: &Path, artifact: &Mount) -> Result<(), String> {
     let path = Path::new(&artifact.path);
+    refuse_linked_directories(base, path)?;
     let text = fs::read(&artifact.staged).map_err(|error| describe(path, &error))?;
     if sha256(&text) != artifact.sha256 {
         return Err(format!("cannot write `{}`: the compiled file changed after it was verified", path.display()));
@@ -302,6 +303,15 @@ fn refuse_link(path: &Path) -> Result<(), String> {
     if is_link { Err(format!("cannot write `{}`: it is a symbolic link", path.display())) } else { Ok(()) }
 }
 
+/// Fails if a directory on the way from the project to `path` is a link, which the project could have brought. Above the
+/// directory that both are in, links belong to whoever runs the build, such as `/tmp` on macOS.
+fn refuse_linked_directories(base: &Path, path: &Path) -> Result<(), String> {
+    let mut shared = PathBuf::new();
+    shared.extend(base.components().zip(path.components()).take_while(|(one, other)| one == other).map(|(one, _)| one));
+    let directories = path.ancestors().skip(1).take_while(|directory| *directory != shared);
+    directories.filter(|directory| !directory.as_os_str().is_empty()).try_for_each(refuse_link)
+}
+
 fn forget(path: &Path) {
     // Usually it was never created or has been moved. What cannot be removed does no harm under its temporary name.
     let _nothing_to_do = fs::remove_file(path);
@@ -346,7 +356,10 @@ mod tests {
         let before = listing(&dist);
         // `c.js` is a directory, which is only noticed after `a.js` and `b.js` are in place.
         let new = artifacts(directory.path(), &[("a.js", "new a"), ("b.js", "new b"), ("c.js", "new c")]);
-        assert!(Replaced::all(&new).is_err_and(|failure| failure.restored && failure.reason.contains("c.js")));
+        assert!(
+            Replaced::all(directory.path(), &new)
+                .is_err_and(|failure| failure.restored && failure.reason.contains("c.js"))
+        );
         assert_eq!(listing(&dist), before);
     }
 
@@ -355,7 +368,10 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let new = artifacts(directory.path(), &[("a.js", "a"), ("b.js", "b")]);
         fs::write(&new[1].staged, "tampered").unwrap();
-        assert!(Replaced::all(&new).is_err_and(|failure| failure.reason.contains("changed after it was verified")));
+        assert!(
+            Replaced::all(directory.path(), &new)
+                .is_err_and(|failure| failure.reason.contains("changed after it was verified"))
+        );
         assert_eq!(listing(&directory.path().join("dist")), []);
     }
 
@@ -363,7 +379,7 @@ mod tests {
     fn success_replaces_everything_and_leaves_no_temporary_files() {
         let directory = tempfile::tempdir().unwrap();
         for text in ["one", "two"] {
-            Replaced::all(&artifacts(directory.path(), &[("a.js", text)])).ok().unwrap().discard();
+            Replaced::all(directory.path(), &artifacts(directory.path(), &[("a.js", text)])).ok().unwrap().discard();
             assert_eq!(listing(&directory.path().join("dist")), [("a.js".to_owned(), text.to_owned())]);
         }
     }
@@ -401,9 +417,64 @@ mod tests {
                 files: vec![],
             };
             let new = artifacts(&project, &[("a.js", "new")]);
-            let written = store.write(&record).and_then(|()| Replaced::all(&new).map_err(|failure| failure.reason));
+            let written =
+                store.write(&record).and_then(|()| Replaced::all(&project, &new).map_err(|failure| failure.reason));
             assert_eq!(written.is_err(), name == ".tool", "{name}: {:?}", written.err());
             assert_eq!(fs::read_to_string(&victim).ok(), exists.then(|| "precious".to_owned()), "{name}");
+        }
+    }
+
+    /// A junction is the link of Windows that needs no special right, so a project can bring one.
+    fn link_directory(target: &Path, link: &Path) {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(target, link).unwrap();
+        #[cfg(windows)]
+        {
+            let made = std::process::Command::new("cmd").args(["/C", "mklink", "/J"]).arg(link).arg(target).output();
+            assert!(made.unwrap().status.success());
+        }
+    }
+
+    #[test]
+    fn nothing_is_written_through_a_linked_directory() {
+        // The link, the file that is built, and whether the link is the project's.
+        let cases = [
+            ("project/dist", "project/dist/a.js", true),
+            ("project/dist/sub", "project/dist/sub/a.js", true),
+            ("project/build", "project/build/out/a.js", true),
+            ("out", "out/project/a.js", true),
+            ("project/.tool", "project/dist/a.js", true),
+            ("project/other", "project/dist/a.js", false),
+        ];
+        for (link, file, refused) in cases {
+            let directory = tempfile::tempdir().unwrap();
+            let (project, victim) = (directory.path().join("project"), directory.path().join("victim"));
+            fs::create_dir_all(directory.path().join(link).parent().unwrap()).unwrap();
+            fs::create_dir_all(&project).unwrap();
+            fs::create_dir(&victim).unwrap();
+            link_directory(&victim, &directory.path().join(link.replace('/', std::path::MAIN_SEPARATOR_STR)));
+            let store = Store::new("tool", &project.to_string_lossy(), "tsconfig.json");
+            let staged = directory.path().join("staged");
+            fs::write(&staged, "new").unwrap();
+            let path = directory.path().join(file).to_string_lossy().replace('\\', "/");
+            let new = [Mount { path: path.clone(), staged, sha256: sha256(b"new") }];
+            let written =
+                store.prepare().and_then(|()| Replaced::all(&project, &new).map_err(|failure| failure.reason));
+            assert_eq!(written.is_err(), refused, "{link}");
+            assert_eq!(Path::new(&path).is_file(), !refused, "{link}");
+            assert_eq!(fs::read_dir(&victim).unwrap().count(), 0, "{link}");
+        }
+    }
+
+    /// The directory that holds the project can be reached through a link, and the output can be beside the project.
+    #[test]
+    fn a_link_above_the_project_is_not_refused() {
+        let directory = tempfile::tempdir().unwrap();
+        let (real, link) = (directory.path().join("real"), directory.path().join("link"));
+        fs::create_dir_all(real.join("project")).unwrap();
+        link_directory(&real, &link);
+        for path in [link.join("project/dist/a.js"), link.join("out/a.js")] {
+            assert_eq!(refuse_linked_directories(&link.join("project"), &path), Ok(()));
         }
     }
 

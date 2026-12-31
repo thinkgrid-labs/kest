@@ -48,7 +48,7 @@ jobs:
           "$RUNNER_TEMP/kest" check --trusted .trusted --require-coverage --expect-policy <fingerprint>
 ```
 
-There is no release to download yet; see the [roadmap](roadmap.md). Until then, build one commit of Kest in a workflow of
+As long as the version is not among the [releases](https://github.com/thinkgrid-labs/kest/releases), build one commit of Kest in a workflow of
 your own, store the program where contributors cannot change it, and check its SHA-256 here in the same way.
 
 `npx kest check` is shorter, and enough where nobody tries to get around the check. The lockfile then decides which program

@@ -138,8 +138,9 @@ Beside each project, `.kest/` holds a record of what is on disk:
 | `incomplete` | A build was interrupted while writing. Build again |
 
 New files are written next to their destination, compared with what was verified, and then moved into place. They are always
-new files: a symbolic link that a project puts there is removed, not followed, and `.kest` itself must not be one. An error
-puts the old files back. If the process is killed in the middle, the record says `incomplete`; it is not repaired until
+new files: a symbolic link that a project puts there is removed, not followed. A directory on the way to them, and `.kest`
+itself, must not be a link, nor a junction on Windows: the build ends with exit code 3. Only links above the directory that
+holds both the project and its output are followed, since they belong to the machine and not to the project. An error puts the old files back. If the process is killed in the middle, the record says `incomplete`; it is not repaired until
 the next build. Files from an earlier build that no longer have a source are reported, not deleted.
 
 ## Packages

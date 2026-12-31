@@ -411,6 +411,11 @@ These are reported although they are fine:
   library, as in `sinon.stub(child_process, "exec")` or `jest.mock("child_process")`, or in a prototype other than that of
   `Client` of `pg`. The same goes for one that is replaced later, by a middleware, or with a `Proxy`. The function may have been put back, and one file must not switch the rule off for all others. If you
   need such a test, accept [the single line](adopting.md#security-rules)
+- SEC001 for a named import, as in `import { execSync } from "node:child_process"`, after the file replaced the function on the
+  default import and called `syncBuiltinESMExports()`
+- SEC002 for a `Pool` of `pg` whose `Client.prototype.connect` is replaced. Only `new Client(...)` is recognized
+- SEC002 for `createTransport` of `nodemailer` with a transport of your own, an object with a `send` function, if its fields
+  include `tls: { rejectUnauthorized: false }`. nodemailer does not read them there
 - `(promise.catch)(handler)`, with the parentheses
 - `promise[name](async () => ...)` where `name` is `"finally"`
 - An async callback for a function with several overloads, one of which accepts a promise

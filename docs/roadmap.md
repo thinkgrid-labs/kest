@@ -30,12 +30,13 @@ security audit, and not a collection of style rules.
 | M1 | Mandatory type strictness, verified builds, exceptions and baselines | Done |
 | M2 | Make strictness practical in real projects, without weakening it: approved promise functions, guides for adoption, CI and coding agents, validation on real projects | Done |
 | M3 | Behavioral and runtime safety analysis | Done: promises that lose their failure (PRM003, PRM004), handlers that always fail (PRM001), async callbacks behind a condition (PRM002), JavaScript behind declarations (COV001) |
-| M4 | Security-oriented static analysis | In progress: input from outside that reaches a shell (SEC001), also past a check that does not keep commands out; connections that accept any certificate (SEC002); both in ES modules and CommonJS. No further security rule is planned for 0.1.0 |
-| 0.1.0 | First public release: npm packages, programs for six platforms, guides for frameworks | Prepared. Deferred until M4 is done |
+| M4 | Security-oriented static analysis | Done: input from outside that reaches a shell (SEC001), also past a check that does not keep commands out; connections that accept any certificate (SEC002); both in ES modules and CommonJS |
+| 0.1.0 | First public release: npm packages, programs for six platforms, guides for frameworks | Prepared. [Releases](https://github.com/thinkgrid-labs/kest/releases) shows whether it is published |
 
-There are no dates. Until 0.1.0, Kest is [built from source](installation.md#from-source). Of M3 and M4, only the rules
-named above exist. The examples below show the direction. Which rules are built is decided at the
-start of each milestone. Further rules for M3 were left out, because real projects gave too little evidence for them.
+There are no dates. Of the ideas for M3 and M4, only the rules named above exist. The examples below show the direction, and
+none of them is promised. Further rules were left out, because real projects gave too little evidence for them.
+
+After 0.1.0, corrections come first: what people report, and the [known gaps](rules.md#known-gaps).
 
 ### M3: behavioral and runtime safety
 

@@ -8,8 +8,7 @@ Most existing projects fail at first. You do not have to fix everything at once.
 kest check
 ```
 
-The npm packages are not published yet, so [build Kest from source](installation.md#from-source) first. Once they are, it
-is `npm install -D @kest-sh/cli` and `npx kest check`. For React, Next.js, NestJS and others, start with
+[Install Kest](installation.md) first. With the npm package, the command is `npx kest check`. For React, Next.js, NestJS and others, start with
 [Using Kest with frameworks](frameworks.md).
 
 TypeScript 7 itself rejects some older settings, such as `baseUrl` and `moduleResolution: "node"`. Fix those first. No
