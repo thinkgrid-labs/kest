@@ -5,8 +5,30 @@ The version of Kest and the version of its policy are separate. The policy chang
 
 ## 0.1.0
 
-Not released yet. This will be the first public release, after milestone M4. Policy 0.12, compiler tsrs 7.1.0 (TypeScript
-7.1.2).
+The first public version. Policy 0.12, compiler tsrs 7.1.0 (TypeScript 7.1.2), JSON report version 3.
+
+- `kest check` and `kest build`: strict TypeScript with rules that code, comments and settings cannot turn off. Nothing is
+  written unless everything passes.
+- Rules for `any`, null safety, type assertions, suppressed errors, control flow and promises. PRM003 and PRM004 find
+  promises whose failure is lost although every type is correct. SEC001 and SEC002 find
+  two security problems: input from outside that reaches a shell, and TLS connections that accept any certificate.
+- `kest init` writes a first `tsconfig.json`.
+- Baselines and exceptions with an owner, a reason and an end date.
+- JSON reports for tools and coding agents, and `kest explain` for every rule.
+- Programs for Linux, macOS and Windows on x64 and ARM64, as npm packages and archives.
+
+Kest is a strict verification tool with a small, bounded analysis of behavior and security. It is not a comprehensive
+vulnerability scanner, and a pass does not prove that a program is correct or secure. Read the
+[known gaps](https://github.com/thinkgrid-labs/kest/blob/main/docs/rules.md#known-gaps) before you rely on it. The compiler inside is young; Kest gives no
+verdict where it fails.
+
+[Install](https://github.com/thinkgrid-labs/kest/blob/main/docs/installation.md) · [Existing projects](https://github.com/thinkgrid-labs/kest/blob/main/docs/adopting.md) · [CI](https://github.com/thinkgrid-labs/kest/blob/main/docs/ci.md) ·
+[Coding agents](https://github.com/thinkgrid-labs/kest/blob/main/docs/agents.md)
+
+## Before 0.1.0
+
+Only for those who built Kest from source. None of these versions was published. After an update, `--expect-policy` needs the new
+fingerprint.
 
 - Policy 0.12: a file no longer hides a problem from SEC001 and SEC002 by assigning to a function of a library. Before,
   `cp.exec = cp.exec`, a wrapper that writes a log, or a stub only for tests was enough. Now the replacement counts only if the
@@ -20,9 +42,11 @@ Not released yet. This will be the first public release, after milestone M4. Pol
   The other rules did not change. Update the fingerprint for `--expect-policy`. [What to do](docs/adopting.md#from-policy-010-to-012).
 - Fixed: a call such as `spawn(command, { shell })`, with the option in its short form, stopped the whole check with an internal
   error (exit code 3) since policy 0.10.
-- Security: `kest build` and `kest baseline` no longer write through symbolic links. A project could bring links, such as
-  `dist/a.js.strict-new` or `.kest/lock`, with which building it changed files outside of it. `kest check` was not affected. If `.kest` itself is a
-  link, `build` now ends with exit code 3.
+- Security: `kest build` and `kest baseline` no longer write through symbolic links, nor through junctions on Windows. A project
+  could bring links, such as `dist`, `dist/a.js.strict-new` or `.kest/lock`, with which building it changed files outside of
+  it. `kest check` was not affected. If `.kest` or a directory of the output is a link, `build` now ends with exit code 3.
+- Security: a file name or a name in the code with a line break in it can no longer add a line to the report as text, such as
+  one that says `passed`. Further lines of a message now begin with `|`. The JSON report was not affected and is the same.
 - Fixed: a pipe or a terminal in the place of `strict-exceptions.json` or `strict-baseline.json` made Kest wait for ever. It is now
   exit code 3.
 - A report that is cut at 50,000 findings now keeps every violation of the security rules before any other. Before, those in
@@ -49,12 +73,3 @@ Not released yet. This will be the first public release, after milestone M4. Pol
 - Policy 0.7: JavaScript behind a hand-written declaration is COV001 wherever it is, also in a hidden directory. PRM001
   finds handlers that always fail and promises passed to a function that ignores them. PRM002 looks at each side of a
   condition. PRM003 follows a promise under a second name and in lists that a function fills.
-
-- `kest check` and `kest build`: strict TypeScript with rules that code, comments and settings cannot turn off. Nothing is
-  written unless everything passes.
-- Rules for `any`, null safety, type assertions, suppressed errors, control flow and promises. PRM003 and PRM004 find
-  promises whose failure is lost although every type is correct. SEC001 and SEC002 find two security problems.
-- `kest init` writes a first `tsconfig.json`.
-- Baselines and exceptions with an owner, a reason and an end date.
-- JSON reports for tools and coding agents, and `kest explain` for every rule.
-- Programs for Linux, macOS and Windows on x64 and ARM64, as npm packages and archives.

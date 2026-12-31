@@ -29,9 +29,25 @@ the source proves and stay silent about everything else, so they do not replace 
 [CodeQL](https://codeql.github.com/), a check of dependencies for known vulnerabilities, or a review. Kest cannot protect a check that the author of the code can remove or replace; see
 [where the trust is](docs/ci.md#where-the-trust-is).
 
-`kest check` writes nothing into the project. `kest build` writes where `outDir` and `declarationDir` say, as `tsc` does,
-and that can be outside of the project. Look at these settings, or use a container, before you build a project that you do
-not trust.
+## Projects that you do not trust
+
+| | Runs code of the project | Writes |
+|---|---|---|
+| `kest check` | No | Nothing in the project |
+| `kest build` | No | `.kest/`, and wherever `outDir` and `declarationDir` say, as `tsc` does |
+| `kest baseline`, `kest init` | No | One file beside the `tsconfig.json` |
+
+**Checking** such a project is meant to be safe. **Building** it is something else: its settings can name any directory that
+you may write to, also outside of the project, and it decides what is in the files. Kest does not write through links that the
+project brings, but it does what the settings say. Look at `outDir` and `declarationDir` in every config, or build in a
+container.
+
+Settings and imports can also name files outside of the project. Kest reads those that you may read, and shows lines of them in
+its report if they have errors. On Windows, a name can lead to another computer, such as `//server/share`, and Windows may sign
+in there with your account. For a project from a stranger, use a container or an account that has nothing to lose.
+
+Kest does not install the packages of the project. That is a step of its own, and it can run code: use
+`npm ci --ignore-scripts`.
 
 ## How releases are made
 

@@ -21,7 +21,7 @@ kest build
 
 One native program with the compiler inside. It needs no separate TypeScript, linter, or Rust.
 
-> **Not released yet.** There are no npm packages or archives so far. They come with version 0.1.0, after milestone M4 of the [roadmap](docs/roadmap.md). Until then, [build Kest from source](docs/installation.md#from-source). Kest is young, and so is the compiler inside it. Read the [known gaps](docs/rules.md#known-gaps) before you rely on it.
+> **Early version.** 0.1.0 is the first public version. [Releases](https://github.com/thinkgrid-labs/kest/releases) lists what is published. As long as 0.1.0 is not there, neither the npm packages nor the archives exist: [build Kest from source](docs/installation.md#from-source). Kest is young, and so is the compiler inside it. Read the [known gaps](docs/rules.md#known-gaps) before you rely on it.
 
 [Quick start](#quick-start) · [Why Kest?](#why-kest) · [What it enforces](#what-kest-enforces) · [Frameworks](docs/frameworks.md) · [Adoption](docs/adopting.md) · [CI integration](docs/ci.md) · [Architecture](docs/architecture.md)
 
@@ -37,7 +37,7 @@ Kest makes a different trade-off: **code must meet an explicit compile-time poli
 
 Detect JavaScript and TypeScript that is demonstrably dangerous, beyond ordinary type correctness, and keep it out of the build. Generated and human-written software pass the same deterministic quality gate. Developers and AI agents should get actionable feedback that explains what failed, why it failed, and how to fix it rather than how to silence it.
 
-Today Kest enforces type strictness and correct use of promises, including some promises that fail before anything handles them. It also stops two security problems that it can prove from the source: input from outside that reaches a shell, and connections that accept any certificate. It is not a security scanner; see [Security rules](docs/rules.md#security) and [Vision and roadmap](docs/roadmap.md).
+Today Kest enforces type strictness and correct use of promises, including some promises that fail before anything handles them. It also stops two security problems that it can prove from the source: input from outside that reaches a shell, and connections that accept any certificate. Kest is a strict verification tool with a small, bounded analysis of behavior and security. It is not a comprehensive vulnerability scanner; see [Security rules](docs/rules.md#security) and [Vision and roadmap](docs/roadmap.md).
 
 Kest's engineering principles are **Knowledge, Enforcement, Strictness, and Trust**:
 
@@ -154,14 +154,21 @@ Kest can explain a rule independently with `kest explain ANY001`. With `--format
 
 ### Install
 
-Build it from source, with [rustup](https://rustup.rs/), CMake, and a C compiler:
+Once 0.1.0 is [published](https://github.com/thinkgrid-labs/kest/releases), for Linux, macOS, and Windows on x64 and ARM64:
+
+```bash
+npm install -D @kest-sh/cli
+npx kest check
+```
+
+Or from source, with [rustup](https://rustup.rs/), CMake, and a C compiler:
 
 ```bash
 git clone https://github.com/thinkgrid-labs/kest.git && cd kest
 cargo install --locked --path crates/cli
 ```
 
-From version 0.1.0 on, `npm install -D @kest-sh/cli` will install the program for Linux, macOS, and Windows on x64 and ARM64. **The packages are not published yet.** The [installation guide](docs/installation.md) has the details.
+The [installation guide](docs/installation.md) has the details, also for archives without Node.js.
 
 ### Check and build
 
@@ -231,6 +238,8 @@ For a production enforcement setup, use protected workflow and policy files, pin
 Coding agents can run the same command and read the same JSON report. [Using Kest with coding agents](docs/agents.md) has instructions to give them, and says which attempts to get around the rules Kest catches and which it does not.
 
 **Trust boundary:** Kest cannot stop someone who controls the binary, CI workflow, or approval mechanism from bypassing verification. A hash identifies evidence; it does not make an untrusted process trustworthy.
+
+**Projects you do not trust:** `kest check` runs no code of the project and writes nothing into it. `kest build` runs none either, but it writes where the project's settings say, and that can be outside of the project. [Check, but do not build, a project you do not trust](SECURITY.md#projects-that-you-do-not-trust), or use a container.
 
 ## How Kest works
 
