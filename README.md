@@ -270,7 +270,7 @@ Kest is a developing toolchain, not a proof of program correctness.
 
 - TypeScript is the supported language today. Further languages or compiler backends are a longer-term direction, not a supported feature.
 - Kest does not make TypeScript sound or memory-safe, and it cannot prove business logic correctness. Type guards and installed declaration files remain trust boundaries.
-- The security rules find two kinds of problems, and only where the source shows the whole way. No report does not mean that code is safe. Use a security scanner such as [CodeQL](https://codeql.github.com/) as well, and keep reviewing.
+- The security rules find two kinds of problems, and only where the source shows the whole way. No report does not mean that code is safe. In CommonJS, for example, Kest does not follow input into a helper file that starts a shell. Use a security scanner such as [CodeQL](https://codeql.github.com/) as well, and keep reviewing.
 - The compiler backend is young. Kest compares diagnostics with Microsoft's `tsc` and type-aware findings with tsgolint, and documents [known differences](docs/rules.md#known-gaps).
 - A failed build does not make output from an earlier successful build current; use Kest's output state and build only from verified inputs.
 - Kest replaces neither bundlers and frameworks nor the TypeScript that your editor uses. `next build` and `nest build` still need the `typescript` package.

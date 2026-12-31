@@ -42,9 +42,10 @@ you may write to, also outside of the project, and it decides what is in the fil
 project brings, but it does what the settings say. Look at `outDir` and `declarationDir` in every config, or build in a
 container.
 
-Settings and imports can also name files outside of the project. Kest reads those that you may read, and shows lines of them in
-its report if they have errors. On Windows, a name can lead to another computer, such as `//server/share`, and Windows may sign
-in there with your account. For a project from a stranger, use a container or an account that has nothing to lose.
+Settings and imports can also name files outside of the project. As `tsc` does, Kest reads those that you may read, and shows
+lines of them in its report if they have errors. So do not publish a report on a project from a stranger without looking at it,
+or use an account that has nothing to hide. Kest opens no network connection, and names of other computers, such as
+`//server/share`, are refused.
 
 Kest does not install the packages of the project. That is a step of its own, and it can run code: use
 `npm ci --ignore-scripts`.
