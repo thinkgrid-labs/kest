@@ -1,14 +1,1 @@
-{
-  "version": 1,
-  "exceptions": [
-    {
-      "rule": "ANY001",
-      "file": "src/parse.ts",
-      "fingerprint": "5136c15c90e8287f523f673d982d71b4",
-      "count": 1,
-      "reason": "approved by myself, not by the owner",
-      "owner": "platform team",
-      "expires": "2027-06-30"
-    }
-  ]
-}
+{ "version": 1, "exceptions": [] }
