@@ -45,6 +45,10 @@ fingerprint.
 - Security: `kest build` and `kest baseline` no longer write through symbolic links, nor through junctions on Windows. A project
   could bring links, such as `dist`, `dist/a.js.strict-new` or `.kest/lock`, with which building it changed files outside of
   it. `kest check` was not affected. If `.kest` or a directory of the output is a link, `build` now ends with exit code 3.
+- Security: `kest build` and `kest baseline` no longer delete or replace files that they did not make. A file whose name ended in
+  `.strict-new` or `.strict-old` was lost if it was next to the output, the record or the baseline, and also behind a linked
+  directory that `build` had refused. Temporary files now have a new name in each run. If the last step of a build fails, the
+  earlier output is put back. The policy is the same.
 - Security: a file name or a name in the code with a line break in it can no longer add a line to the report as text, such as
   one that says `passed`. Further lines of a message now begin with `|`. The JSON report was not affected and is the same.
 - Fixed: a pipe or a terminal in the place of `strict-exceptions.json` or `strict-baseline.json` made Kest wait for ever. It is now

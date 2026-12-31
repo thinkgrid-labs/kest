@@ -138,10 +138,12 @@ Beside each project, `.kest/` holds a record of what is on disk:
 | `incomplete` | A build was interrupted while writing. Build again |
 
 New files are written next to their destination, compared with what was verified, and then moved into place. They are always
-new files: a symbolic link that a project puts there is removed, not followed. A directory on the way to them, and `.kest`
+new files: a symbolic link in the place of the output is replaced, not followed. Their temporary names, such as `a.js.new-1f3a9c`, are
+different in each run, and a name that is taken is refused. Kest removes only files that the same run made. A directory on the way to them, and `.kest`
 itself, must not be a link, nor a junction on Windows: the build ends with exit code 3. Only links above the directory that
 holds both the project and its output are followed, since they belong to the machine and not to the project. An error puts the old files back. If the process is killed in the middle, the record says `incomplete`; it is not repaired until
-the next build. Files from an earlier build that no longer have a source are reported, not deleted.
+the next build. Files with a temporary name (`*.new-*`, `*.old-*`) can then stay behind. Kest cannot know that they are not yours, so it
+leaves them; you can delete them after the next build. Files from an earlier build that no longer have a source are reported, not deleted.
 
 ## Packages
 
