@@ -1,0 +1,36 @@
+name: Strict
+
+# Temporary, for the release of 0.1.0. Never merged. It follows docs/ci.md, except that the program comes from a run of
+# "Packages", since nothing is released yet.
+on: pull_request
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  strict:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The approved exceptions, from a branch that only the policy owners can push to.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: qualify/strict-policy
+          path: .trusted
+      - run: |
+          gh run download "$RUN" --repo "$GITHUB_REPOSITORY" --name dist
+          echo "$SHA256  kest-v$VERSION-linux-x64.tar.gz" | sha256sum --check
+          tar -xzf "kest-v$VERSION-linux-x64.tar.gz" --strip-components 1
+        working-directory: ${{ runner.temp }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: "52871785590"
+          VERSION: 0.1.0
+          SHA256: "e47ab6e48dc88d4700c6502fb06c938ce7b47d15a649bbdd76e8815496da2cf6"
+      - run: |
+          "$RUNNER_TEMP/kest" check -p demo --trusted .trusted/demo --require-coverage --expect-policy 4ef8215d6265c7069c1509b401b6e25404096c0360e56f2fba372648e3cdfa0f

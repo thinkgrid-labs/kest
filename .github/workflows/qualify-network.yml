@@ -2,8 +2,7 @@ name: Qualify network names
 
 # Temporary, for the release of 0.1.0. Never merged.
 on:
-  push:
-    branches: [qualify/0.1.0-systems]
+  workflow_dispatch:
 
 permissions:
   contents: read
