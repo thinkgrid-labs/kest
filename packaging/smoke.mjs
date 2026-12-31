@@ -30,7 +30,8 @@ const { version } = packages["@kest-sh/cli"], program = read(packages[`@kest-sh/
 const server = values.local ? await local() : undefined;
 server?.add(directory);
 const registry = server?.url ?? "https://registry.npmjs.org/";
-const root = realpathSync(mkdtempSync(join(tmpdir(), "kest-smoke-")));
+// `native` also turns a short name of Windows, such as RUNNER~1, into the long one. The firewall does not know short names.
+const root = realpathSync.native(mkdtempSync(join(tmpdir(), "kest-smoke-")));
 writeFileSync(join(root, "user.npmrc"), `registry=${registry}\n`);
 const environment = { ...process.env, npm_config_userconfig: join(root, "user.npmrc"), npm_config_registry: registry, YARN_REGISTRY: registry, npm_config_update_notifier: "false", npm_config_audit: "false", npm_config_fund: "false" };
 
