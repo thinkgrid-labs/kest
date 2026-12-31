@@ -83,6 +83,19 @@ jobs:
           path: next/*.tgz
           retention-days: 1
 
+  # What publishes a release, against a registry that fails in the ways npm can.
+  publishing:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - run: node packaging/publish.test.mjs
+
   install:
     needs: pack
     strategy:
@@ -122,6 +135,13 @@ jobs:
       - if: contains(matrix.with, 'bun')
         run: npm install --global bun@1.4.4
       - run: node packaging/test.mjs dist next --with ${{ matrix.with }}
+      # The test that a release runs after publishing, here with a registry on this machine. On one system of each platform.
+      - if: contains(matrix.with, 'pnpm') && runner.os == 'Linux'
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - if: contains(matrix.with, 'pnpm') && runner.os == 'Windows'
+        run: netsh advfirewall set allprofiles state on
+      - if: contains(matrix.with, 'pnpm')
+        run: node packaging/smoke.mjs dist --local --offline
 
   # Old and unusual distributions, without a network, as an unprivileged user.
   distributions:
