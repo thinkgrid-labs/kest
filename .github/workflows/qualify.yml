@@ -1,0 +1,44 @@
+name: Qualify
+
+# Temporary, for the release of 0.1.0. Never merged.
+on:
+  push:
+    branches: [qualify/0.1.0-systems]
+
+permissions:
+  contents: read
+
+jobs:
+  systems:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm, windows-2022, windows-11-arm, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - run: rustup show active-toolchain || rustup toolchain install
+      - run: cargo test --workspace --locked --no-fail-fast
+      - if: always()
+        run: cargo build --release --locked
+      - if: always() && runner.os == 'Linux'
+        run: sudo apt-get install -qy strace
+      - if: always()
+        run: node qualify/hostile.mjs target/release/kest
+      - if: always()
+        run: node qualify/dirlinks.mjs target/release/kest
+      - if: always()
+        run: node qualify/links.mjs target/release/kest
+      - if: always()
+        run: node qualify/changing.mjs target/release/kest 48
+      - if: always() && runner.os != 'Windows'
+        run: node qualify/special.mjs target/release/kest
