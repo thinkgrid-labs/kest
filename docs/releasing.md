@@ -5,7 +5,7 @@ for approval twice: before anything is signed, and before anything is published 
 
 1. In a pull request: set `version` in `Cargo.toml`, run `cargo check` so that `Cargo.lock` follows, and give
    `CHANGELOG.md` a section `## <version>`. The policy version in `crates/core/src/policy.rs` is separate, and changes only
-   when Kest enforces something else.
+   when Kest enforces something else. Between releases it ends in `-dev`; remove that now.
 2. Merge it and wait until CI has passed on `main`.
 3. For the first release with trusted publishing, [set it up](#trusted-publishing) now, not earlier.
 4. `git tag v<version> <commit on main> && git push origin v<version>`

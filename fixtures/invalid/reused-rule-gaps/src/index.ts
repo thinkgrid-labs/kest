@@ -1,4 +1,4 @@
-// Violations that the reused rules of tsrs 7.1.0 pass over, and gaps.rs finds.
+// Violations that the reused rules of tsrs 7.1.0 passed over, and gaps.rs finds.
 declare const save: () => Promise<void>;
 declare const ready: boolean;
 declare const loaded: ReturnType<typeof JSON.parse>;

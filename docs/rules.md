@@ -396,12 +396,6 @@ SEC002 does not see
   `Object.assign(options, { port })`, or a connection whose certificate the code looks at itself
 - an object of a class of the project that extends one of the library, as in `class Database extends Client`
 
-These patterns are missed because of the compiler version in use:
-
-- `async [Symbol.dispose]()` where a synchronous one is expected
-- An assignment as a condition, `if (p = load())`, where `p` is a promise
-- `Set<any>` returned where an intersection of function types is expected
-
 These are reported although they are fine:
 
 - SEC001 for a text that is made safe with `"'" + text.split("'").join("'\\''") + "'"`. Use `execFile`, which needs no quotes
@@ -414,12 +408,6 @@ These are reported although they are fine:
 - SEC002 for a `Pool` of `pg` whose `Client.prototype.connect` is replaced. Only `new Client(...)` is recognized
 - SEC002 for `createTransport` of `nodemailer` with a transport of your own, an object with a `send` function, if its fields
   include `tls: { rejectUnauthorized: false }`. nodemailer does not read them there
-- `(promise.catch)(handler)`, with the parentheses
-- `promise[name](async () => ...)` where `name` is `"finally"`
-- An async callback for a function with several overloads, one of which accepts a promise
-- `any` passed to a rest parameter whose type is a union of tuples of `unknown`
-- A skipped element of type `any` in `const [, second] = row`
-- `import.defer(...)`
 - A handler that throws only after waiting for a promise that never settles, as in `await new Promise(() => {})`. Kest
   sees this only if the type is `Promise<never>`
 

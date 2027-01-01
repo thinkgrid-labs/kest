@@ -3,6 +3,17 @@
 The version of Kest and the version of its policy are separate. The policy changes only when Kest reports something else.
 `kest --version` prints both.
 
+## Unreleased
+
+Policy 0.13 (in development), compiler tsrs 7.1.2 (TypeScript 7.1.2). Update the fingerprint for `--expect-policy`.
+
+- Finds more: `async [Symbol.dispose]()` where a synchronous one is expected, an assignment of a promise as a condition, and
+  `Set<any>` returned where an intersection of function types is expected.
+- No longer reports correct code: `(promise.catch)(handler)`, `promise["finally"]` by a constant name, an async callback for a
+  function with several overloads, skipped elements in `const [, second] = row`, `import.defer(...)`, and `any` for a rest
+  parameter of tuples of `unknown`.
+- Still reports type assertions in JSDoc in JavaScript files, which the newer compiler leaves out.
+
 ## 0.1.0
 
 The first public version. Policy 0.12, compiler tsrs 7.1.0 (TypeScript 7.1.2), JSON report version 3.
