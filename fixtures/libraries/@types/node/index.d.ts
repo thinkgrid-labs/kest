@@ -71,3 +71,5 @@ declare module "https" {
   export function createServer(options: ServerOptions, run: Listener): Server;
 }
 declare module "node:https" { export * from "https" }
+declare module "worker_threads" { export class Worker { constructor(file: string | URL, options?: { workerData?: unknown }); } }
+declare module "node:worker_threads" { export * from "worker_threads" }

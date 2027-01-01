@@ -1,6 +1,6 @@
 //! Turns what tsrs knows about one source file into neutral findings.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use kest_core::{
@@ -20,7 +20,7 @@ use tsrs_lint::utils::get_function_head_loc;
 use crate::behavior::{self, Span, Walked};
 use crate::gaps;
 use crate::promises::Packages;
-use crate::security::{self, Danger, Project};
+use crate::security::{self, Danger, Load, Project};
 
 /// The type-aware rules reused from tsrs, with options no project configuration can reach. `void promise` still
 /// leaves a rejection unhandled, so it does not count as handling one.
@@ -126,6 +126,8 @@ pub(crate) struct Examined {
     pub(crate) unfinished: Vec<String>,
     /// The files for which the security rules ran out of theirs.
     pub(crate) unsure: Vec<String>,
+    /// The files that are loaded by a path that is written out, other than with `import`.
+    pub(crate) loads: BTreeSet<Load>,
 }
 
 /// One file being examined.
@@ -287,8 +289,11 @@ impl FileFacts<'_> {
         let mut stored = Vec::new();
         let (mut callbacks, mut chains, mut calls) = (Vec::new(), Vec::new(), Vec::new());
         let names = project.names(self.file);
-        let mut operations = Vec::new();
+        let (mut operations, mut loading) = (Vec::new(), Vec::new());
         visit(self.file.as_node(), &mut |node| {
+            if security::may_load(node) {
+                loading.push(node);
+            }
             if names.may_be_operation(node) {
                 operations.push(node);
             }
@@ -324,14 +329,15 @@ impl FileFacts<'_> {
         let mut unfinished = self.losses(FindingKind::UnguardedPromise, walked, &mut findings);
         let walked = behavior::examine_discarded(&chains, &calls, &mut packages, &mut context);
         unfinished.extend(self.losses(FindingKind::UnhandledPromise, walked, &mut findings));
-        let secured = security::examine(&operations, project, &mut packages, &mut context);
+        let secured = security::examine(&operations, &loading, project, &mut packages, &mut context);
         findings.extend(secured.dangers.into_iter().map(|danger| self.danger(danger)));
         let unsure = (!secured.is_done)
             .then(|| format!("`{}` is too large or too deeply nested to follow the values in it", self.name));
         for finding in &mut findings {
             finding.unresolved = is_about_unresolved(&finding.message);
         }
-        Ok(Examined { findings, unfinished, unsure: unsure.into_iter().collect() })
+        let loads = secured.loads.into_iter().collect();
+        Ok(Examined { findings, unfinished, unsure: unsure.into_iter().collect(), loads })
     }
 
     /// The reports of the reused rules as findings. `origins` has the library functions by the position of a report.

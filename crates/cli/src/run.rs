@@ -348,10 +348,8 @@ impl<'a> Run<'a> {
     ) -> Result<Vec<String>, String> {
         let coverage = || results.verified.iter().map(|project| &project.analysis.coverage);
         let covered: BTreeSet<&str> = coverage().flat_map(|one| &one.project_files).map(String::as_str).collect();
-        let mut files = coverage::uncovered(&self.base, &covered)?;
-        files.extend(coverage().flat_map(|one| &one.foreign_sources).cloned());
-        files.sort();
-        files.dedup();
+        let loaded = coverage().flat_map(|one| &one.foreign_sources);
+        let files = coverage::uncovered(&self.base, &covered, loaded, &results.compiled)?;
         let files = self.show_all(files.iter());
         let report = |file: &String| {
             let message = format!("`{file}` is not part of any checked project");

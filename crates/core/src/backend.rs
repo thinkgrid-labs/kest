@@ -83,10 +83,21 @@ pub struct Description {
     pub no_emit: bool,
     /// Directories that only this project writes to.
     pub output_directories: Vec<String>,
+    /// Where it writes JavaScript, if that is not beside the sources.
+    pub compiled: Option<Compiled>,
     /// Problems in the configuration.
     pub findings: Vec<Finding>,
     /// Every file read.
     pub inputs: Vec<Input>,
+}
+
+/// The place of compiled files. Below it they have the same names as their sources, but for the extension.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Compiled {
+    /// Absolute path of the directory of the output.
+    pub directory: String,
+    /// Absolute path of the directory of the sources.
+    pub sources: String,
 }
 
 /// A file that influenced the result.
@@ -180,7 +191,7 @@ pub struct Coverage {
     pub completed: BTreeSet<Check>,
     /// Absolute paths of the sources that belong to the project, not to a dependency or the standard library.
     pub project_files: Vec<String>,
-    /// Absolute paths of sources that the project uses and nothing checks: JavaScript that it imports although the
+    /// Absolute paths of sources that the project uses and nothing in it checks: JavaScript that it loads although the
     /// compiler leaves JavaScript out or knows only its declaration, and TypeScript in installed packages. Packages normally ship compiled code, so
     /// source there may be the project's own, moved out of sight.
     pub foreign_sources: Vec<String>,

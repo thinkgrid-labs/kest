@@ -127,6 +127,12 @@ project, [session.rs](../crates/backend-tsrs/src/session.rs) therefore resolves 
 but without declarations. What it finds is what runs. If nothing checks that file, it is COV001. So the answer depends on
 what is imported and not on the name of a directory, and no directory has to be searched for it.
 
+The compiler follows no `require` in TypeScript, and no worker. [loads.rs](../crates/backend-tsrs/src/security/loads.rs) finds these
+with the same means as the security rules: what is called has to come from Node.js or the browser, and its name alone is no
+evidence. It takes its steps from the same budget, so there is no verdict if they run out. Each path is then resolved like an
+import, from the source and, if that leads to nothing unchecked, from the place of the compiled file. Found files are compared by
+their real path, and with the sources of all projects of the run. Nothing in them is followed any further, and nothing is run.
+
 ## Writing output
 
 Beside each project, `.kest/` holds a record of what is on disk:

@@ -6,22 +6,23 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use kest_core::policy::{EmitApproval, LockedFlag};
 use kest_core::{
-    Analysis, Artifact, ArtifactSink, BackendError, Cause, Check, DeclarationSink, Description, Finding, FindingKind,
-    Gap, Input, Mode, ProjectRequest, ProvisionalDeclaration, Session, keep_most_important,
+    Analysis, Artifact, ArtifactSink, BackendError, Cause, Check, Compiled, DeclarationSink, Description, Finding,
+    FindingKind, Gap, Input, Mode, ProjectRequest, ProvisionalDeclaration, Session, keep_most_important,
 };
 use tsrs_ast::{Kind, Node, SourceFile};
 use tsrs_compiler::projectreferencefilemapper::resolution_host_for;
 use tsrs_compiler::{Checker, Context, EmitOnly, EmitOptions, Program, ProgramOptions, WriteFileData};
-use tsrs_core::{CompilerOptions, P, Tristate, tspath};
+use tsrs_core::{CompilerOptions, P, RESOLUTION_MODE_COMMON_JS, Tristate, tspath};
 use tsrs_lint::engine::ConfigHost;
 use tsrs_module::{DefaultResolver, ResolverOptions};
 use tsrs_tsoptions::ParsedCommandLine;
+use tsrs_tsoptions::outputpaths::get_output_js_file_name_worker;
 use tsrs_vfs::{FS, bundled, osvfs};
 
 use crate::facts::{self, Examined, Expectation, FileFacts};
 use crate::files::{self, Overlay, Snapshot};
 use crate::options;
-use crate::security::Project;
+use crate::security::{Load, Project};
 
 /// A loaded project. tsrs allocates programs for the life of the process, so a process loads one and exits: nothing is
 /// freed early and no `unsafe` is needed to free it.
@@ -75,6 +76,9 @@ pub(crate) fn describe(request: &ProjectRequest) -> Result<Description, BackendE
         if !output.is_empty() && !holds_sources && !is_inside(&config.file, output) {
             description.output_directories.push(output.clone());
         }
+        let is_compiled = !options.out_dir.is_empty() && !options.emit_declaration_only.is_true();
+        description.compiled = (is_compiled && !options.no_emit.is_true())
+            .then(|| Compiled { directory: options.out_dir.clone(), sources: parsed.common_source_directory() });
         description.references = parsed.resolved_project_reference_paths().to_vec();
         description.root_files = parsed.file_names().len();
         description.no_emit = options.no_emit.is_true();
@@ -175,10 +179,11 @@ impl TsrsSession {
         }
         let mut all = Examined::default();
         for one in examined.into_values() {
-            let Examined { findings, unfinished, unsure } = one.map_err(BackendError::Failed)?;
+            let Examined { findings, unfinished, unsure, loads } = one.map_err(BackendError::Failed)?;
             all.findings.extend(findings);
             all.unfinished.extend(unfinished);
             all.unsure.extend(unsure);
+            all.loads.extend(loads);
         }
         Ok(all)
     }
@@ -214,14 +219,13 @@ impl TsrsSession {
         Ok(())
     }
 
-    /// Returns the functions that were too large to walk through, and the files that were too large for the security
-    /// rules.
+    /// Returns what was too large to look at, and the files that are loaded by a path. The findings are recorded.
     fn check_types(
         &mut self,
         program: &'static Program,
         context: &Context,
         files: &[P<SourceFile>],
-    ) -> Result<(Vec<String>, Vec<String>), BackendError> {
+    ) -> Result<Examined, BackendError> {
         let working_directory = self.working_directory.clone();
         // Every file is checked before any rule runs: a rule's type query could otherwise meet an error first and
         // leave it without a location.
@@ -234,13 +238,13 @@ impl TsrsSession {
 
         let rules = facts::type_aware_rules().map_err(BackendError::Failed)?;
         let project = Project::new(files);
-        let found = Self::on_checkers(program, files, |checker, file| {
+        let mut found = Self::on_checkers(program, files, |checker, file| {
             FileFacts::new(file, &working_directory).type_aware(program, checker, &rules, &project)
         })?;
-        self.findings.extend(found.findings);
+        self.findings.append(&mut found.findings);
         // Errors found while the rules ran, such as missing global types.
         self.report(&program.get_global_diagnostics(context))?;
-        Ok((found.unfinished, found.unsure))
+        Ok(found)
     }
 
     /// Sources that a project file imports and nothing checks.
@@ -273,13 +277,68 @@ impl TsrsSession {
                 }
             }
         }
-        let is_unchecked = |name: &&str| {
-            (is_javascript(name) || is_typescript(name))
-                && !is_installed_name(program, name)
-                && !self.overlay.contains(name)
-                && program.get_source_file(name).is_none()
-        };
+        let is_unchecked = |name: &&str| !is_installed_name(program, name) && self.is_unchecked(name, program);
         Ok(found.into_iter().filter(is_unchecked).map(str::to_owned).collect())
+    }
+
+    /// Whether `name` is a source that is not part of `program`.
+    fn is_unchecked(&self, name: &str, program: &'static Program) -> bool {
+        (is_javascript(name) || is_typescript(name))
+            && !self.overlay.contains(name)
+            && program.get_source_file(name).is_none()
+    }
+
+    /// Sources that a project file loads by a path, such as with `require`, and nothing checks.
+    ///
+    /// The compiler does not follow these. A path that leads nowhere is not reported, as the file may be made later.
+    fn unchecked_loads(
+        &self,
+        program: &'static Program,
+        loads: &BTreeSet<Load>,
+    ) -> Result<BTreeSet<String>, BackendError> {
+        let mut found = BTreeSet::new();
+        if loads.is_empty() {
+            return Ok(found);
+        }
+        let (resolver, outputs, options) = (runtime_resolver(program), outputs_of(program), program.options());
+        let is_compiled =
+            !options.out_dir.is_empty() && !options.no_emit.is_true() && !options.emit_declaration_only.is_true();
+        for Load { from, name } in loads {
+            let output = is_compiled.then(|| get_output_js_file_name_worker(from, &options, program));
+            // The path is meant to be right for the source, as in an `import`. But nothing says so if it is right only for
+            // the compiled file, and that is what runs.
+            for (from, is_output) in [(Some(*from), false), (output.as_deref(), true)] {
+                let Some(from) = from else { continue };
+                let (module, _) = resolver
+                    .resolve_module_name(name, from, RESOLUTION_MODE_COMMON_JS, None)
+                    .map_err(BackendError::Failed)?;
+                let file = module.resolved_file_name;
+                // What else is beside the output was made from something, by this build or by another tool.
+                if file.is_empty() || outputs.contains(file) || is_output && is_inside(file, &options.out_dir) {
+                    continue;
+                }
+                if is_other_file(name, from, file, &resolver) || !self.is_unchecked(file, program) {
+                    continue;
+                }
+                // Node.js follows links before it looks where a file is, so this is what it is called there.
+                let real = self.real_path(file);
+                if !real.contains("/node_modules/") && self.is_unchecked(&real, program) {
+                    found.insert(real);
+                    break;
+                }
+            }
+        }
+        Ok(found)
+    }
+
+    /// `file` without links on the way to it. Links above the working directory stay, as they are in all other paths.
+    fn real_path(&self, file: &str) -> String {
+        let real = osvfs::fs().realpath(file);
+        let root = osvfs::fs().realpath(&self.working_directory);
+        match real.strip_prefix(root.trim_end_matches('/')) {
+            Some(rest) if rest.starts_with('/') => format!("{}{rest}", self.working_directory.trim_end_matches('/')),
+            _ => real,
+        }
     }
 
     /// Whether the compiler knows the module that `file` imports as `name` only by a declaration of this project.
@@ -446,7 +505,8 @@ impl TsrsSession {
             let checked = self.check_types(program, &context, &files);
             self.check_type_test_imports(program, &files);
             analysis.expected_errors = facts::settle_expectations(&mut self.findings, expectations, checked.is_ok());
-            let (unfinished, unsure) = checked?;
+            let Examined { unfinished, unsure, loads, .. } = checked?;
+            coverage.foreign_sources.extend(self.unchecked_loads(program, &loads)?);
             coverage.completed.insert(Check::Types);
             coverage.completed.insert(Check::TypeAware);
             if unfinished.is_empty() {
@@ -517,6 +577,29 @@ fn outputs_of(program: &'static Program) -> HashSet<String> {
         true
     });
     outputs
+}
+
+/// Whether `require(name)` in `from` loads another file than `found`, because Node.js also takes files that the compiler
+/// passes over: one that has exactly this name, and the `main` of a directory if that is JSON or an addon.
+fn is_other_file(name: &str, from: &str, found: &str, resolver: &DefaultResolver<'_>) -> bool {
+    if name.starts_with('#') {
+        return false;
+    }
+    let is_other = |path: &str| osvfs::fs().file_exists(path) && !is_javascript(path) && !is_typescript(path);
+    let path = tspath::get_normalized_absolute_path(name, &tspath::get_directory_path(from));
+    if is_other(&path) {
+        return true;
+    }
+    if !is_inside(found, &path) {
+        return false;
+    }
+    let package = resolver.get_package_scope_for_path(&path).filter(|package| package.package_directory == path);
+    let main = package.and_then(|package| package.contents).and_then(|package| package.main.get_value().cloned());
+    main.is_some_and(|main| {
+        let main = tspath::get_normalized_absolute_path(&main, &path);
+        let is_here = found.strip_prefix(main.as_str()).is_some_and(|rest| rest.starts_with('.'));
+        is_other(&main) || !is_here && [".json", ".node"].iter().any(|end| is_other(&format!("{main}{end}")))
+    })
 }
 
 /// Finds modules as the compiler does, but looks for what runs and not for what describes it.
