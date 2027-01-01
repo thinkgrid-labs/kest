@@ -392,8 +392,6 @@ SEC002 does not see
 - a setting that is computed, such as `rejectUnauthorized: !isLocal`, or that comes from a file or the environment
 - `Object.assign(process.env, { ... })`, `https.globalAgent.options`, and the variable set outside of the program
 - `checkServerIdentity: () => undefined`, which accepts a valid certificate of another server
-- `process.env.NODE_TLS_REJECT_UNAUTHORIZED = "0"` where `process` is imported or loaded with `require` as a whole. The global
-  `process` and `import { env } from "node:process"` are seen
 - a setting that the code tests before it connects, or that it hands to a function that may look at it, as in
   `Object.assign(options, { port })`, or a connection whose certificate the code looks at itself
 - an object of a class of the project that extends one of the library, as in `class Database extends Client`

@@ -8,7 +8,7 @@ Most existing projects fail at first. You do not have to fix everything at once.
 kest check
 ```
 
-[Install Kest](installation.md) first. With the npm package, the command is `npx kest check`. For React, Next.js, NestJS and others, start with
+[Install Kest](installation.md) first. With the npm package, put the command into a script of `package.json`, or write `npx @kest-sh/cli check`. For React, Next.js, NestJS and others, start with
 [Using Kest with frameworks](frameworks.md).
 
 TypeScript 7 itself rejects some older settings, such as `baseUrl` and `moduleResolution: "node"`. Fix those first. No
@@ -263,6 +263,10 @@ router.get("/articles", handled(async (request, response) => {
   response.json(await load(request.query));
 }));
 ```
+
+With this wrapper, **SEC001 does not look at the handler**: 0.1.0 does not follow a handler through a function of the project, so input
+of the request that reaches a shell there is not reported. Where a handler starts programs, attach `next` to the promise instead.
+SEC001 sees that form. See the [known gaps](rules.md#known-gaps).
 
 Express 5 waits for the promise, and its types say so, so nothing is reported there. For existing handlers, use the
 baseline.

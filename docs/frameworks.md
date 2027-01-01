@@ -95,7 +95,7 @@ DTOs and entities whose fields are never set are reported by design; see [adopti
 { "scripts": { "check": "kest check", "build": "kest check && bun build src/index.ts --outdir dist" } }
 ```
 
-Without Node.js on the machine, use `bunx --bun kest check`.
+Without Node.js on the machine, use `bun run --bun kest check`.
 
 ## Workspaces
 
