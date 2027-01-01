@@ -11,7 +11,7 @@
 | There is no program for ... | The platform is not [supported](installation.md#supported-systems) |
 | No project configuration | Kest looks only in the current directory, not above it. Go to the project, name it with `-p`, or write a first one with `kest init` |
 | macOS or Windows refuses to start a downloaded program | See [Without Node.js](installation.md#without-nodejs) |
-| `kest: command not found` | Use `npx kest`, or a script in `package.json` |
+| `kest: command not found` | Use a script in `package.json`, or `npx @kest-sh/cli`. Not `npx kest`, which can be [another package](installation.md#the-name-on-npm) |
 
 ## Before the first baseline
 

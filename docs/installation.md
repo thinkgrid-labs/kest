@@ -1,7 +1,6 @@
 # Installing Kest
 
-> The first public version is 0.1.0. [Releases](https://github.com/thinkgrid-labs/kest/releases) lists what is published. As long as
-> 0.1.0 is not there, the packages and archives below do not exist: build Kest [from source](#from-source).
+The first public version is 0.1.0. [Releases](https://github.com/thinkgrid-labs/kest/releases) lists all of them.
 
 ## From source
 
@@ -14,23 +13,38 @@ cargo install --locked --path crates/cli
 kest --version
 ```
 
-In your project, write `kest check` where the guides say `npx kest check`.
+In your project, write `kest check` where the guides say `npx @kest-sh/cli check`.
 
 ## With a package manager
 
 ```bash
-npm install -D @kest-sh/cli     # npx kest check
-pnpm add -D @kest-sh/cli        # pnpm exec kest check
-yarn add -D @kest-sh/cli        # yarn kest check
-bun add -d @kest-sh/cli         # bunx kest check
+npm install -D @kest-sh/cli
+pnpm add -D @kest-sh/cli
+yarn add -D @kest-sh/cli
+bun add -d @kest-sh/cli
+```
+
+Then add a script to `package.json`. Every package manager starts it with `run check`, such as `npm run check`:
+
+```json
+{ "scripts": { "check": "kest check" } }
 ```
 
 That is all. TypeScript, a linter and Rust are not needed. Install Kest in the project rather than globally: the lockfile
 then gives everyone, and CI, the same version and the same rules.
 
-- Without installing: `npx @kest-sh/cli check`. For all projects of a machine: `npm install --global @kest-sh/cli`.
+- Without a script: `npx @kest-sh/cli check`, `pnpm exec kest check`, `yarn kest check` or `bun run kest check`. `npx` takes the
+  version that is installed in the project, and downloads the newest one only if there is none.
+- For all projects of a machine: `npm install --global @kest-sh/cli`.
 - In a repository with several packages, install it once at the root, and name the package: `kest check -p packages/app`.
 - The command needs Node.js 18 or later, or Bun, to start. The program itself does not use it.
+
+### The name on npm
+
+The package is `@kest-sh/cli`, and the command that it installs is `kest`. **The npm package named `kest`, without the scope, belongs to
+somebody else.** Where `@kest-sh/cli` is not installed, such as in a fresh checkout or in the wrong directory, `npx kest` and
+`bunx kest` download and run that package instead, and in CI without asking. A script in `package.json` and
+`npx @kest-sh/cli` cannot do that.
 
 ### What is installed
 

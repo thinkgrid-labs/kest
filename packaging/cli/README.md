@@ -7,11 +7,14 @@ settings cannot turn off, and compiles only what passed. It needs no separate Ty
 
 ```bash
 npm install -D @kest-sh/cli
-npx kest check
-npx kest build
 ```
 
-A new project without a `tsconfig.json` can start with `npx kest init`.
+```json
+{ "scripts": { "check": "kest check", "build": "kest build" } }
+```
+
+Run `npm run check`, or without a script `npx @kest-sh/cli check`. Keep the scope: the npm package named `kest` is another project. A
+new project without a `tsconfig.json` can start with `npx @kest-sh/cli init`.
 
 | Exit code | Meaning |
 |---|---|

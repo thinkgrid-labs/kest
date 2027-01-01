@@ -31,7 +31,7 @@ security audit, and not a collection of style rules.
 | M2 | Make strictness practical in real projects, without weakening it: approved promise functions, guides for adoption, CI and coding agents, validation on real projects | Done |
 | M3 | Behavioral and runtime safety analysis | Done: promises that lose their failure (PRM003, PRM004), handlers that always fail (PRM001), async callbacks behind a condition (PRM002), JavaScript behind declarations (COV001) |
 | M4 | Security-oriented static analysis | Done: input from outside that reaches a shell (SEC001), also past a check that does not keep commands out; connections that accept any certificate (SEC002); both in ES modules and CommonJS |
-| 0.1.0 | First public release: npm packages, programs for six platforms, guides for frameworks | Prepared. [Releases](https://github.com/thinkgrid-labs/kest/releases) shows whether it is published |
+| 0.1.0 | First public release: npm packages, programs for six platforms, guides for frameworks | Done: [published](https://github.com/thinkgrid-labs/kest/releases/tag/v0.1.0) on 31 December 2026 |
 
 There are no dates. Of the ideas for M3 and M4, only the rules named above exist. The examples below show the direction, and
 none of them is promised. Further rules were left out, because real projects gave too little evidence for them.

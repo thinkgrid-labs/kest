@@ -21,7 +21,7 @@ kest build
 
 One native program with the compiler inside. It needs no separate TypeScript, linter, or Rust.
 
-> **Early version.** 0.1.0 is the first public version. [Releases](https://github.com/thinkgrid-labs/kest/releases) lists what is published. As long as 0.1.0 is not there, neither the npm packages nor the archives exist: [build Kest from source](docs/installation.md#from-source). Kest is young, and so is the compiler inside it. Read the [known gaps](docs/rules.md#known-gaps) before you rely on it.
+> **Early version.** 0.1.0 is the first public version, [published](https://github.com/thinkgrid-labs/kest/releases/tag/v0.1.0) on npm and as archives on 31 December 2026. Kest is young, and so is the compiler inside it. Read the [known gaps](docs/rules.md#known-gaps) before you rely on it.
 
 [Quick start](#quick-start) · [Why Kest?](#why-kest) · [What it enforces](#what-kest-enforces) · [Frameworks](docs/frameworks.md) · [Adoption](docs/adopting.md) · [CI integration](docs/ci.md) · [Architecture](docs/architecture.md)
 
@@ -154,12 +154,19 @@ Kest can explain a rule independently with `kest explain ANY001`. With `--format
 
 ### Install
 
-Once 0.1.0 is [published](https://github.com/thinkgrid-labs/kest/releases), for Linux, macOS, and Windows on x64 and ARM64:
+For Linux, macOS, and Windows on x64 and ARM64:
 
 ```bash
 npm install -D @kest-sh/cli
-npx kest check
 ```
+
+Then add scripts to `package.json`, and run `npm run check`:
+
+```json
+{ "scripts": { "check": "kest check", "build": "kest build" } }
+```
+
+Without a script, use `npx @kest-sh/cli check`. Do not leave out the scope: [the npm package named `kest` is not this project](docs/installation.md#the-name-on-npm).
 
 Or from source, with [rustup](https://rustup.rs/), CMake, and a C compiler:
 
@@ -176,10 +183,6 @@ The [installation guide](docs/installation.md) has the details, also for archive
 kest init     # only for a new project without a tsconfig.json
 kest check
 kest build
-```
-
-```json
-{ "scripts": { "check": "kest check", "build": "kest build" } }
 ```
 
 If a framework builds your application, put Kest in front of it: `"build": "kest check && vite build"`. [Using Kest with frameworks](docs/frameworks.md) says what works with React, Next.js, NestJS, Express, and Bun, and where they still need TypeScript.

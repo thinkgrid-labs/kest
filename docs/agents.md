@@ -15,7 +15,7 @@ Put this into `AGENTS.md`, `CLAUDE.md` or whatever file your agent reads:
   `"unresolved": true` are usually caused by them.
 - Exit code 3 means that a check did not finish. It is not a pass, and there can be more violations than the report lists.
   Fix the listed ones and run the check again. If `incomplete` has an entry whose `cause` is `limit` or `failed`, report it.
-- `npx kest explain <code>` shows the reason and a correct example. Each entry also has `remediation`.
+- `npx @kest-sh/cli explain <code>` shows the reason and a correct example. Each entry also has `remediation`.
 - Never edit `strict-exceptions.json`, `strict-baseline.json`, `tsconfig.json`, the check in `package.json` or `.github/`
   to get rid of an error. If you think an exception is right, stop and say why.
 ```

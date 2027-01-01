@@ -48,11 +48,9 @@ jobs:
           "$RUNNER_TEMP/kest" check --trusted .trusted --require-coverage --expect-policy <fingerprint>
 ```
 
-As long as the version is not among the [releases](https://github.com/thinkgrid-labs/kest/releases), build one commit of Kest in a workflow of
-your own, store the program where contributors cannot change it, and check its SHA-256 here in the same way.
-
-`npx kest check` is shorter, and enough where nobody tries to get around the check. The lockfile then decides which program
-runs, and a pull request can change the lockfile.
+`npm run check`, with `"check": "kest check"` in `package.json`, is shorter, and enough where nobody tries to get around the check. The
+lockfile then decides which program runs, and a pull request can change the lockfile. Do not write `npx kest`: if the package is not
+installed, that runs [a package of somebody else](installation.md#the-name-on-npm).
 
 While a baseline is in use, add `--migration`. The check then accepts the approved baseline and nothing new.
 
