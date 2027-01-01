@@ -15,6 +15,12 @@ Policy 0.13 (in development), compiler tsrs 7.1.2 (TypeScript 7.1.2). Update the
 - SEC002 no longer reports `nodemailer` options that get `jsonTransport` or `streamTransport` from a constant or an assignment
   right before, or a mail transport of your own, if the file only sends mail with it.
 - Still reports type assertions in JSDoc in JavaScript files, which the newer compiler leaves out.
+- Some findings of ANY003 change, without a statement that is no longer reported:
+  - `class A extends value.Base` with `value` of type `any` has a second finding, for `.Base`.
+  - `(value.a).b` has one finding, for `.a`, as `value.a.b` always had.
+  - The place of a finding no longer includes the brackets in `(f as any)()` and the name in `{ icon: Icon = Default }`.
+- With a baseline, run `kest baseline --shrink` for entries that are no longer needed. What counts as new has to be fixed, or
+  delete the baseline and write a new one.
 
 ## 0.1.0
 
