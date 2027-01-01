@@ -1,4 +1,4 @@
-// Correct code that the reused rules reported in tsrs 7.1.0. Nothing in this file is a violation.
+// Correct code that the reused rules reported until tsrs 7.1.2. Nothing in this file is a violation.
 declare const save: Promise<void>;
 (save.catch)(() => {});
 (save.then)(undefined, () => {});

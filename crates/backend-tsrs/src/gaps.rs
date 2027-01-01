@@ -1,30 +1,29 @@
-//! What the reused type-aware rules of tsrs 7.1.0 pass over, looked at here.
+//! Where the policy and the reused type-aware rules of tsrs differ.
 //!
-//! tsrs ported these rules from tsgolint before a round of fixes there. Four of the missing fixes let ordinary code
-//! past the policy, so they are made up for here; rarer ones are listed in `validation/known.json`. After an upgrade
-//! of tsrs, the comparison with tsgolint shows which parts can go.
+//! tsrs ports these rules from tsgolint. Both pass over some code that the policy does not allow, and report a promise
+//! that has a handler. `validation/known.json` lists the differences. After an upgrade of tsrs, try to remove each part of
+//! this file: the fixtures `compiler-differences`, `jsdoc-assertions`, `object-after-assignment` and `reused-rule-gaps`
+//! show whether it is still needed.
+
+use std::borrow::Cow;
 
 use kest_core::FindingKind;
-use tsrs_ast::{Kind, Node, SourceFile};
-use tsrs_checker::{Checker, ContextFlags, SignatureKind, Type, TypeFlags};
+use tsrs_ast::{Kind, Node, NodeFlags, SourceFile};
+use tsrs_checker::{Checker, ContextFlags, ObjectFlags, SignatureKind, Type, TypeFlags};
 use tsrs_core::P;
 use tsrs_lint::protocol::Range;
 use tsrs_lint::rule::{Listener, Rule, RuleContext, trim_node_range};
 use tsrs_lint::utils;
 
-/// The message for a type that could not be resolved, in the words that mark it as such.
-const UNSAFE_ERROR: &str = "Unsafe assignment of an error typed value";
-
 /// A finding, the node it is about and what is wrong.
-type Gap = (P<Node>, FindingKind, &'static str);
+type Gap = (P<Node>, FindingKind, Cow<'static, str>);
 
 /// Looks at one node of the syntax tree.
 pub(crate) fn examine(node: P<Node>, checker: &mut Checker) -> Vec<Gap> {
     match node.kind() {
-        // An assignment target such as `({ a: b } = value)` is not a value.
-        Kind::ObjectLiteralExpression if !tsrs_ast::is_assignment_target(node) => skipped_properties(node, checker),
         Kind::MethodDeclaration => misused_method(node, checker).into_iter().collect(),
         Kind::ClassDeclaration | Kind::ClassExpression => unsafe_base(node, checker).into_iter().collect(),
+        Kind::AsExpression => jsdoc_assertion(node, checker).into_iter().collect(),
         _ => Vec::new(),
     }
 }
@@ -36,15 +35,182 @@ pub(crate) fn visit(name: &str, rule: &mut dyn Rule, listener: Listener, node: P
     if name == "no-misused-promises" && is_promise_finally(node, context) {
         return;
     }
+    let before = context.diagnostics.len();
     if rule.listens_to(listener) {
         rule.visit(listener, node, context);
     }
-    // The rule only looks at statements, so `() => void save()` and `return void save()` would discard a promise
-    // unseen (<https://github.com/oxc-project/tsgolint/pull/1471> covers the first). It reads nothing of the statement
-    // but its expression, and a `void` expression has one as well.
-    if name == "no-floating-promises" && listener == Listener::Enter(Kind::VoidExpression) {
+    if name != "no-floating-promises" {
+        return;
+    }
+    // The rule only looks at statements and at `() => void save()`, so `return void save()` would discard a promise
+    // unseen. It reads nothing of a statement but its expression, and a `void` expression has one as well.
+    if listener == Listener::Enter(Kind::VoidExpression)
+        && tsrs_ast::walk_up_parenthesized_expressions(node.parent())
+            .is_none_or(|parent| parent.kind() != Kind::ArrowFunction)
+    {
         rule.visit(Listener::Enter(Kind::ExpressionStatement), node, context);
     }
+    if context.diagnostics.len() > before
+        && let Some(value) = discarded(node)
+    {
+        accept_handled_chains(before, value, context);
+    }
+}
+
+/// The value that the rule for discarded promises looks at in `node`.
+pub(crate) fn discarded(node: P<Node>) -> Option<P<Node>> {
+    // An arrow function has no expression, and asking for one is a panic.
+    if node.kind() == Kind::ArrowFunction { node.body() } else { node.expression() }
+}
+
+/// Takes back reports from `first` on that are about an optional chain with a handler, as in
+/// `isReady && promise?.catch(report)`. tsgolint counts a handler there only if the chain is the whole statement
+/// (<https://github.com/oxc-project/tsgolint/pull/1467>), and stops at the first report. So the rest of `value` has not
+/// been looked at, and the first promise in it without a handler is reported instead.
+fn accept_handled_chains(first: usize, value: P<Node>, context: &mut RuleContext<'_>) {
+    let parts = parts_of(value);
+    let reported = context.diagnostics.split_off(first);
+    for mut diagnostic in reported {
+        let is_about = |part: P<Node>, context: &RuleContext<'_>| {
+            let range = trim_node_range(context.source_file, part);
+            diagnostic.range.as_ref().is_some_and(|at| (at.pos, at.end) == (range.pos, range.end))
+        };
+        let handled = parts.iter().position(|&part| is_about(part, context) && has_handler(part, context));
+        let Some(handled) = handled else {
+            context.diagnostics.push(diagnostic);
+            continue;
+        };
+        for &part in parts.iter().skip(handled).skip(1) {
+            let Some(message) = lost_promise(part, context) else { continue };
+            diagnostic.range = Some(trim_node_range(context.source_file, part));
+            diagnostic.message.description = message.into();
+            context.diagnostics.push(diagnostic);
+            break;
+        }
+    }
+}
+
+/// The values that `value` chooses from or goes through, in the order in which the rule looks at them.
+fn parts_of(value: P<Node>) -> Vec<P<Node>> {
+    let (mut parts, mut open) = (Vec::new(), vec![value]);
+    while let Some(value) = open.pop() {
+        let value = tsrs_ast::skip_parentheses(value);
+        match value.kind() {
+            Kind::VoidExpression => open.extend(value.expression()),
+            Kind::ConditionalExpression => {
+                let choice = value.as_conditional_expression();
+                open.extend([choice.when_true, choice.when_false]);
+            }
+            Kind::BinaryExpression
+                if tsrs_ast::is_comma_expression(value)
+                    || tsrs_ast::is_logical_or_coalescing_binary_expression(value) =>
+            {
+                let binary = value.as_binary_expression();
+                open.extend([binary.right(), binary.left]);
+            }
+            _ => parts.push(value),
+        }
+    }
+    parts
+}
+
+/// Whether `value` is a chain that ends in `catch(handler)` or `then(done, handler)`, perhaps with `finally` after it.
+fn has_handler(value: P<Node>, context: &mut RuleContext<'_>) -> bool {
+    let mut value = tsrs_ast::skip_parentheses(value);
+    while value.kind() == Kind::CallExpression {
+        let callee = value.as_call_expression().expression;
+        let index = match utils::get_static_member_access_value(context.checker, callee).as_deref() {
+            Some("catch") => 0,
+            Some("then") => 1,
+            Some("finally") => {
+                let Some(before) = callee.expression() else { return false };
+                value = tsrs_ast::skip_parentheses(before);
+                continue;
+            }
+            _ => return false,
+        };
+        let arguments = value.arguments();
+        let is_spread = arguments.iter().any(|argument| argument.kind() == Kind::SpreadElement);
+        return !is_spread
+            && arguments.get(index).is_some_and(|&handler| {
+                let handler = context.checker.get_type_at_location(handler);
+                !context.checker.get_signatures_of_type(handler, SignatureKind::Call).is_empty()
+            });
+    }
+    false
+}
+
+/// What the rule says about `value` if it is a promise that nothing handles, or a list of promises.
+fn lost_promise(value: P<Node>, context: &mut RuleContext<'_>) -> Option<&'static str> {
+    if value.kind() == Kind::AwaitExpression || tsrs_ast::is_assignment_expression(value, false) {
+        return None;
+    }
+    let value_type = context.checker.get_type_at_location(value);
+    for &part in utils::union_type_parts(&value_type) {
+        let part = context.checker.get_apparent_type(part);
+        if (context.checker.is_array_type(part) || tsrs_checker::is_tuple_type_exported(part))
+            && context.checker.get_type_arguments(part).iter().any(|&element| is_promise(element, context))
+        {
+            return Some("An array of Promises may be unintentional.");
+        }
+    }
+    (is_promise(value_type, context) && !has_handler(value, context))
+        .then_some("Promises must be awaited, add await operator.")
+}
+
+/// Whether `value` can be a promise.
+fn is_promise(value: P<Type>, context: &mut RuleContext<'_>) -> bool {
+    let value = context.checker.get_apparent_type(value);
+    utils::union_type_parts(&value)
+        .iter()
+        .any(|&part| utils::is_builtin_symbol_like(context.program, context.checker, part, &["Promise"]))
+}
+
+/// An assertion in a comment, `/** @type {T} */ (value)`, that nothing checks. The rule leaves these out on purpose, because
+/// JavaScript has no other way to write one. The policy does not: the value is used as a `T` all the same. Decides as the
+/// rule does for `value as T`, in the same words.
+fn jsdoc_assertion(assertion: P<Node>, checker: &mut Checker) -> Option<Gap> {
+    let written = assertion.type_node().filter(|written| written.flags().intersects(NodeFlags::Reparsed))?;
+    let value = assertion.expression()?;
+    let from = checker.get_type_at_location(value);
+    let to = checker.get_type_at_location(written);
+    // `any` is reported where it is written.
+    if from == to || (to.flags().intersects(TypeFlags::Any) && from.flags().intersects(TypeFlags::Unknown)) {
+        return None;
+    }
+    let found = |message| Some((assertion, FindingKind::UncheckedAssertion, message));
+    if let Some((_, part)) = utils::is_unsafe_assignment(from, to, checker, Some(value)) {
+        let is_error = utils::is_intrinsic_error_type(part);
+        let what = if is_error { "error typed" } else { "`any`" };
+        return found(format!("Unsafe assertion from {what} detected").into());
+    }
+    if utils::is_unsafe_assignment(to, from, checker, Some(written)).is_some() {
+        return None;
+    }
+    let is_literal =
+        from.flags().intersects(TypeFlags::Object) && from.object_flags().intersects(ObjectFlags::ObjectLiteral);
+    let from = if is_literal { checker.get_widened_type(from) } else { from };
+    if checker.is_type_assignable_to(from, to) {
+        return None;
+    }
+    let name = checker.type_to_string_exported(to);
+    if to.flags().intersects(TypeFlags::TypeParameter) {
+        let Some(constraint) = checker.get_base_constraint_of_type(to) else {
+            let message = format!(
+                "Unsafe type assertion: '{name}' could be instantiated with an arbitrary type which could be unrelated to \
+                 the original type"
+            );
+            return found(message.into());
+        };
+        if checker.is_type_assignable_to(from, constraint) {
+            let message = format!(
+                "Unsafe type assertion: the original type is assignable to the constraint of type '{name}', but '{name}' \
+                 could be instantiated with a different subtype of its constraint"
+            );
+            return found(message.into());
+        }
+    }
+    found(format!("Unsafe type assertion: type '{name}' is more narrow than the original type").into())
 }
 
 fn is_promise_finally(node: P<Node>, context: &mut RuleContext<'_>) -> bool {
@@ -57,48 +223,7 @@ fn is_promise_finally(node: P<Node>, context: &mut RuleContext<'_>) -> bool {
     }
     let Some(receiver) = callee.expression() else { return false };
     let receiver = context.checker.get_type_at_location(receiver);
-    let receiver = context.checker.get_apparent_type(receiver);
-    utils::union_type_parts(&receiver)
-        .iter()
-        .any(|&part| utils::is_builtin_symbol_like(context.program, context.checker, part, &["Promise"]))
-}
-
-/// `any` values after the first property whose value is an assignment, as in `{ a: (n = 1), b: anyValue }`
-/// (<https://github.com/oxc-project/tsrs/issues/1505>). Looks at exactly the properties that the rule skips, in the
-/// same way.
-fn skipped_properties(literal: P<Node>, checker: &mut Checker) -> Vec<Gap> {
-    let value = |property: P<Node>| {
-        let value = match property.kind() {
-            Kind::PropertyAssignment => property.initializer(),
-            Kind::ShorthandPropertyAssignment => property.name(),
-            _ => None,
-        };
-        value.map(tsrs_ast::skip_parentheses)
-    };
-    let is_assignment =
-        |property: P<Node>| value(property).is_some_and(|value| tsrs_ast::is_assignment_expression(value, false));
-    let mut found = Vec::new();
-    for &property in literal.properties().iter().skip_while(|&&property| !is_assignment(property)) {
-        let Some(value) = value(property) else { continue };
-        let sender = checker.get_type_at_location(value);
-        if !sender.flags().intersects(TypeFlags::Any) {
-            // A generic type with `any` inside it, such as `any[]` where `string[]` is expected.
-            if tsrs_checker::is_non_deferred_type_reference(sender)
-                && let Some(receiver) = checker.get_contextual_type(value, ContextFlags::None)
-                && utils::is_unsafe_assignment(sender, receiver, checker, Some(value)).is_some()
-            {
-                found.push((property, FindingKind::UnsafeAny, "Unsafe assignment between incompatible types"));
-            }
-            continue;
-        }
-        let receiver = checker.get_contextual_type(value, ContextFlags::None);
-        if !receiver.is_some_and(|receiver| receiver.flags().intersects(TypeFlags::Unknown)) {
-            let is_error = utils::is_intrinsic_error_type(sender);
-            let message = if is_error { UNSAFE_ERROR } else { "Unsafe assignment of an any value" };
-            found.push((property, FindingKind::UnsafeAny, message));
-        }
-    }
-    found
+    is_promise(receiver, context)
 }
 
 /// An `async` method where the expected object can also be absent, as in `open({ async onClose() {} })` with an
@@ -121,7 +246,7 @@ fn misused_method(method: P<Node>, checker: &mut Checker) -> Option<Gap> {
         let Some(property) = checker.get_type_of_symbol_at_location(property, Some(name)) else { continue };
         if returns(checker, name, property) == Some(Returns::Nothing) {
             let message = "Promise-returning function provided to property where a void return was expected";
-            return Some((method, FindingKind::MisusedPromise, message));
+            return Some((method, FindingKind::MisusedPromise, message.into()));
         }
     }
     None
@@ -304,5 +429,5 @@ fn unsafe_base(class: P<Node>, checker: &mut Checker) -> Option<Gap> {
     };
     // Where the rule reports the member that is taken from an `any` value.
     let place = if base.kind() == Kind::PropertyAccessExpression { base.name()? } else { base };
-    Some((place, FindingKind::UnsafeAny, message))
+    Some((place, FindingKind::UnsafeAny, message.into()))
 }

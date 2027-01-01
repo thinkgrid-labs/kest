@@ -23,7 +23,13 @@ pub struct TsrsBackend;
 impl CompilerBackend for TsrsBackend {
     fn identity(&self) -> BackendIdentity {
         let rules = sha256_list([facts::TYPE_AWARE_RULES]);
-        BackendIdentity { name: "tsrs", version: "7.1.0", typescript_version: "7.1.2", rules }
+        // Both from tsrs itself: the version in Cargo.lock, see build.rs, and the TypeScript that it says it is.
+        BackendIdentity {
+            name: "tsrs",
+            version: env!("KEST_BACKEND_VERSION"),
+            typescript_version: tsrs_core::version(),
+            rules,
+        }
     }
 
     fn describe(&self, request: &ProjectRequest) -> Result<Description, BackendError> {

@@ -1,4 +1,4 @@
-// Violations that the reused rules passed over in tsrs 7.1.0. Each line with a number is one.
+// Violations that the reused rules passed over until tsrs 7.1.2. Each line with a number is one.
 const resource = {
   async [Symbol.dispose]() {},
 };

@@ -21,6 +21,7 @@ use tsrs_lint::protocol::Diagnostic;
 use tsrs_lint::rule::{RuleContext, trim_node_range};
 use tsrs_lint::utils;
 
+use crate::gaps;
 use crate::session::is_installed;
 
 const NODE_MODULES: &str = "/node_modules/";
@@ -52,7 +53,7 @@ impl Packages {
     ) -> Vec<LibraryFunction> {
         let mut found = BTreeSet::new();
         let all = if context.rule_name == "no-floating-promises" {
-            node.expression().is_some_and(|value| self.discarded(value, context, &mut found))
+            gaps::discarded(node).is_some_and(|value| self.discarded(value, context, &mut found))
         } else if diagnostic.message.id.starts_with("voidReturn") {
             callback(diagnostic, node, context).is_some_and(|callback| self.returned(callback, context, &mut found))
         } else {

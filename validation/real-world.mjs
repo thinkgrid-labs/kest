@@ -5,12 +5,13 @@
 //
 // Needs `npm ci --ignore-scripts --prefix validation`, `node validation/fetch.mjs <corpus ...>` and a release build.
 import { spawnSync } from "node:child_process";
-import { existsSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { cpus } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
+const { devDependencies: pinned } = JSON.parse(readFileSync(join(here, "package.json"), "utf8"));
 const platform = `${process.platform}-${process.arch}`;
 const ours = resolve(here, "../target/release/kest");
 const tsc = join(here, `node_modules/@typescript/typescript-${platform}/lib/tsc`);
@@ -116,8 +117,8 @@ function cost(rounds, names) {
     const cold = ["--noEmit", "--incremental", "false", "--composite", "false"];
     const mode = projects[name].references ? ["-b", config, "--force"] : ["-p", config, ...cold];
     const tools = {
-      "tsc 7.1.2": ["types", tsc, mode],
-      "tsrs 7.1.0": ["types", tsrs, mode],
+      [`tsc ${pinned.typescript}`]: ["types", tsc, mode],
+      [`tsrs ${pinned.tsrs}`]: ["types", tsrs, mode],
       kest: ["types and policy", ours, ["check", "-p", config]],
     };
     // Needs one tsconfig.json per directory, so it cannot take the adapted projects.

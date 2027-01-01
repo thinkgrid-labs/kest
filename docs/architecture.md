@@ -161,8 +161,8 @@ leaves them; you can delete them after the next build. Files from an earlier bui
 
 ## Gaps in tsrs
 
-tsrs contains a Rust port of the type-aware rules of [tsgolint](https://github.com/oxc-project/tsgolint). A few fixes
-made in tsgolint are not in tsrs 7.1.0. [gaps.rs](../crates/backend-tsrs/src/gaps.rs) makes up for the ones that let bad
+tsrs contains a Rust port of the type-aware rules of [tsgolint](https://github.com/oxc-project/tsgolint). A few cases
+are missing there or are left out on purpose. [gaps.rs](../crates/backend-tsrs/src/gaps.rs) makes up for the ones that let bad
 code through in practice. The rest are listed in [rules.md](rules.md#known-gaps).
 
 [parity.mjs](../validation/parity.mjs) compares this tool with Microsoft's `tsc` and with tsgolint. Each known difference
