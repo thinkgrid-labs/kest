@@ -12,6 +12,8 @@ Policy 0.13 (in development), compiler tsrs 7.1.2 (TypeScript 7.1.2). Update the
 - No longer reports correct code: `(promise.catch)(handler)`, `promise["finally"]` by a constant name, an async callback for a
   function with several overloads, skipped elements in `const [, second] = row`, `import.defer(...)`, and `any` for a rest
   parameter of tuples of `unknown`.
+- SEC002 no longer reports `nodemailer` options that get `jsonTransport` or `streamTransport` from a constant or an assignment
+  right before, or a mail transport of your own, if the file only sends mail with it.
 - Still reports type assertions in JSDoc in JavaScript files, which the newer compiler leaves out.
 
 ## 0.1.0

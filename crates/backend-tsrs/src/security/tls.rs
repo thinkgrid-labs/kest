@@ -8,6 +8,8 @@ use tsrs_ast::{Kind, Node};
 use tsrs_checker::{Type, TypeFlags};
 use tsrs_core::P;
 
+use super::checks::is_inside;
+use super::fields::Field;
 use super::library::{Export, Thing};
 use super::project::{SETTING, VARIABLE};
 use super::trace::{Argument, Definition, Scope, Tracer, argument, core, is_access, is_taken, key};
@@ -84,7 +86,7 @@ impl Tracer<'_, '_> {
             }
         }
         let off = off?;
-        if export.module == "nodemailer" && self.only_writes_mail(node) {
+        if export.module == "nodemailer" && (self.only_writes_mail(node) || self.opens_no_connection(node, off)) {
             return None;
         }
         if self.is_unused(node) || self.checks_certificate(node) || self.is_spent() {
@@ -141,6 +143,91 @@ impl Tracer<'_, '_> {
             }
         }
         is_written
+    }
+
+    /// The same for what is put together in the file: options from constants and assignments, and a transport of its own,
+    /// which is an object with a function `send`. Everything that could read the settings again counts against it, so the
+    /// program may do nothing with the result but send mail.
+    fn opens_no_connection(&mut self, call: P<Node>, off: P<Node>) -> bool {
+        let Argument::Written(options) = argument(call, 0) else { return false };
+        if !self.only_sends(call) {
+            return false;
+        }
+        let options = self.returned_object(options);
+        match self.field_of(options, "send") {
+            Field::Is(send) => self.is_closed_transport(send, off),
+            Field::Absent => {
+                let only_writes = self.field_of(options, "jsonTransport").is_true()
+                    || self.field_of(options, "streamTransport").is_true();
+                only_writes && self.field_of(options, "url").is_absent() && self.field_of(options, "pool").is_absent()
+            }
+            Field::Unknown => false,
+        }
+    }
+
+    /// The object that `value` is, if it is a call of a function that only this call uses, and that returns in one place.
+    fn returned_object(&mut self, value: P<Node>) -> P<Node> {
+        let call = core(value);
+        let callee = inside(call).map(core).filter(|_| call.kind() == Kind::CallExpression);
+        let Some(callee) = callee.filter(|callee| callee.kind() == Kind::Identifier) else { return value };
+        let Some(Thing::Function(function)) = self.thing(callee) else { return value };
+        let Some((symbol, declaration)) = self.declaration(callee) else { return value };
+        let uses = self.uses(symbol, declaration);
+        match super::trace::returned(function)[..] {
+            [object] if uses.reads.len() == 1 && uses.is_constant() && !is_exported(declaration) => object,
+            _ => value,
+        }
+    }
+
+    /// Whether the program does nothing with the transport that `call` makes but to call `sendMail`, `verify` and `close`.
+    /// It gives back its options and its parts to everybody else.
+    fn only_sends(&mut self, call: P<Node>) -> bool {
+        if is_sending(call) {
+            return true;
+        }
+        let Some(variable) = call.parent().filter(|one| one.kind() == Kind::VariableDeclaration) else { return false };
+        let name = variable.name().filter(|name| name.kind() == Kind::Identifier && !is_exported(variable));
+        let Some((symbol, declaration)) = name.and_then(|name| self.declaration(name)) else { return false };
+        let uses = self.uses(symbol, declaration);
+        uses.is_constant()
+            && uses.is_unchanged()
+            && uses.reads.iter().all(|read| read.keys.is_empty() && is_sending(read.whole))
+    }
+
+    /// Whether `send` is the function of a transport whose settings nothing can read: they are written in the same object,
+    /// and no function in it gets hold of that.
+    fn is_closed_transport(&mut self, send: P<Node>, off: P<Node>) -> bool {
+        let property = match send.kind() {
+            Kind::MethodDeclaration => Some(send),
+            Kind::FunctionExpression | Kind::ArrowFunction => send.parent(),
+            _ => None,
+        };
+        let transport = property.and_then(|property| property.parent());
+        let Some(transport) = transport.filter(|one| one.kind() == Kind::ObjectLiteralExpression) else {
+            return false;
+        };
+        let mut is_closed = is_inside(off, transport);
+        below(transport, &mut |node| {
+            is_closed &= match node.kind() {
+                Kind::ThisKeyword | Kind::SuperKeyword => false,
+                Kind::Identifier => node.text() != "arguments",
+                _ => true,
+            };
+            is_closed
+        });
+        // nodemailer gives `send` a mail whose `mailer.transporter` is the object.
+        let Some(&mail) = send.parameters().first().filter(|_| is_closed) else { return is_closed };
+        let is_plain = mail.initializer().is_none()
+            && mail.as_parameter_declaration().dot_dot_dot_token().is_none()
+            && mail.name().is_some_and(|name| name.kind() == Kind::Identifier);
+        let Some((symbol, declaration)) = mail.name().filter(|_| is_plain).and_then(|name| self.declaration(name))
+        else {
+            return false;
+        };
+        let uses = self.uses(symbol, declaration);
+        uses.is_constant()
+            && uses.is_unchanged()
+            && uses.reads.iter().all(|read| matches!(read.keys.first(), Some(&("message" | "data"))))
     }
 
     /// `process.env.NODE_TLS_REJECT_UNAUTHORIZED = "0"`.
@@ -599,8 +686,16 @@ impl Tracer<'_, '_> {
     }
 }
 
+/// Whether `transport` is only there for a call such as `transport.sendMail(mail)`.
+fn is_sending(transport: P<Node>) -> bool {
+    let method = transport.parent().filter(|&method| is_access(method) && inside(method) == Some(transport));
+    let call = method.filter(|&method| matches!(key(method), "sendMail" | "verify" | "close"));
+    call.and_then(|method| method.parent().filter(|call| inside(*call) == Some(method)))
+        .is_some_and(|call| call.kind() == Kind::CallExpression)
+}
+
 /// Whether the statement that declares `variable` also exports it.
-fn is_exported(variable: P<Node>) -> bool {
+pub(super) fn is_exported(variable: P<Node>) -> bool {
     let statement = variable.parent().and_then(|list| list.parent());
     statement.is_some_and(|statement| tsrs_ast::has_syntactic_modifier(statement, tsrs_ast::ModifierFlags::Export))
 }

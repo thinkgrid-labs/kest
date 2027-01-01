@@ -728,6 +728,70 @@ fn a_mail_that_is_only_written_opens_no_connection() {
     }
 }
 
+/// Options that the file puts together, and a transport of its own. Each was run against a server with a bad certificate:
+/// what is fine never connects, and the rest does.
+#[test]
+fn mail_settings_that_certainly_open_no_connection_are_fine() {
+    const HEAD: &str = "const nodemailer = require(\"nodemailer\");\nconst tls = require(\"tls\");\n";
+    let fine = [
+        // Spread from constants.
+        "const preview = { streamTransport: true };\nMAIL({ OFF, ...preview }).sendMail({});",
+        "const first = { jsonTransport: true };\nconst preview = { ...first, buffer: true };\nconst mail = MAIL({ ...preview, OFF });\nmail.sendMail({});\nmail.close();\nexports.other = { ...preview };",
+        // Assigned right before.
+        "const options = { OFF };\noptions.streamTransport = true;\nconst mail = MAIL(options);\nmail.sendMail({});",
+        "const options = { OFF, jsonTransport: false };\noptions[\"jsonTransport\"] = true;\n{ MAIL(options).sendMail({}); }",
+        // A transport of its own.
+        "MAIL({ OFF, send(mail, done) { done(null, mail.message.getEnvelope()); } }).sendMail({});",
+        "const memory = () => ({ OFF, send: (mail, done) => done(null, mail.data) });\nMAIL(memory()).sendMail({});",
+    ];
+    let reported = [
+        // A spread that another one takes back, or that is not always there.
+        "const preview = { jsonTransport: true };\nMAIL({ OFF, ...preview, ...{ jsonTransport: false } }).sendMail({});",
+        "const preview = { jsonTransport: true };\nMAIL({ OFF, ...preview, ...{ pool: true } }).sendMail({});",
+        "const preview = { jsonTransport: true };\nMAIL({ OFF, ...(process.env.TEST && preview) }).sendMail({});",
+        "const preview = { jsonTransport: true };\nconst same = preview;\nsame.jsonTransport = false;\nMAIL({ OFF, ...preview }).sendMail({});",
+        "const preview = { jsonTransport: true };\ndelete preview.jsonTransport;\nMAIL({ OFF, ...preview }).sendMail({});",
+        "let preview = { jsonTransport: true };\npreview = {};\nMAIL({ OFF, ...preview }).sendMail({});",
+        "MAIL({ OFF, ...preview }).sendMail({});\nvar preview = { jsonTransport: true };",
+        "const preview = { jsonTransport: true };\nMAIL({ __proto__: { pool: true }, OFF, ...preview }).sendMail({});",
+        // An assignment that may not run, that another one takes back, or that does nothing.
+        "const options = { OFF };\nif (process.env.TEST) options.jsonTransport = true;\nMAIL(options).sendMail({});",
+        "const options = { OFF };\nprocess.env.TEST && (options.jsonTransport = true);\nMAIL(options).sendMail({});",
+        "const options = { OFF };\ntry { JSON.parse(\"{\"); options.jsonTransport = true; } catch {}\nMAIL(options).sendMail({});",
+        "const options = { OFF };\nconst on = () => { options.jsonTransport = true; };\nMAIL(options).sendMail({});\non();",
+        "const options = { OFF };\nMAIL(options).sendMail({});\noptions.jsonTransport = true;",
+        "const options = { OFF };\nsetTimeout(() => { options.jsonTransport = false; });\noptions.jsonTransport = true;\nMAIL(options).sendMail({});",
+        "const options = { OFF };\noptions.jsonTransport = true;\nfor (const _ of [1, 2]) { MAIL(options).sendMail({}); options.jsonTransport = false; }",
+        "const options = { set jsonTransport(value) {}, OFF };\noptions.jsonTransport = true;\nMAIL(options).sendMail({});",
+        "const options = { get host() { this.jsonTransport = false; return \"a\"; }, OFF };\noptions.jsonTransport = true;\nMAIL(options).sendMail({});",
+        // The options and the transport can be read back.
+        "const preview = { jsonTransport: true };\nconst mail = MAIL({ OFF, ...preview });\nmail.sendMail({});\ntls.connect(mail.options.tls);",
+        "const preview = { jsonTransport: true };\nmodule.exports = MAIL({ OFF, ...preview });",
+        "const mail = MAIL({ OFF, send() {} });\nmail.transporter.send = null;",
+        // A transport of its own that gets hold of these settings, or that is none.
+        "MAIL({ OFF, send() { tls.connect(this.tls); } }).sendMail({});",
+        "MAIL({ OFF, send(mail) { tls.connect(mail.mailer.transporter.tls); } }).sendMail({});",
+        "MAIL({ OFF, send({ mailer }) { tls.connect(mailer.transporter.tls); } }).sendMail({});",
+        "const relay = (mail) => tls.connect(mail.mailer.transporter.tls);\nMAIL({ OFF, send(mail) { relay(mail); } }).sendMail({});",
+        "MAIL({ OFF, send() { tls.connect(arguments[0].mailer.transporter.tls); } }).sendMail({});",
+        "MAIL({ OFF, send: process.env.SEND }).sendMail({});",
+        "MAIL({ OFF, send() {}, ...{ send: undefined } }).sendMail({});",
+        "const make = () => { if (process.env.TEST) { return { OFF, send() {} }; } return { OFF }; };\nMAIL(make()).sendMail({});",
+    ];
+    for (cases, expected) in [(&fine[..], &[][..]), (&reported[..], &["SEC002"][..])] {
+        let cases: Vec<String> = cases
+            .iter()
+            .map(|code| code.replace("MAIL(", "nodemailer.createTransport("))
+            .map(|code| code.replace("OFF", "tls: { rejectUnauthorized: false }"))
+            .collect();
+        let cases: Vec<&str> = cases.iter().map(String::as_str).collect();
+        for (code, codes) in codes_of(&scratch_with_javascript("security-mail-built"), "cjs", HEAD, &cases) {
+            let found: Vec<&String> = codes.iter().filter(|code| code.starts_with("SEC")).collect();
+            assert_eq!(found, expected, "{code}");
+        }
+    }
+}
+
 const HELPER: &str =
     "import { execSync } from \"node:child_process\";\nexport const run = (command: string) => execSync(command);\n";
 
