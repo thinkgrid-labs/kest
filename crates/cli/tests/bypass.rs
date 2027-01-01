@@ -352,3 +352,41 @@ fn a_forged_record_changes_no_verdict() {
     assert_eq!(report(&directory, &["build"]).1["output"]["state"], "current");
     assert!(fs::read_to_string(directory.join(record)).unwrap().contains("\"current\""));
 }
+
+/// `/** @type {T} */ (value)` in JavaScript is the same assertion as `value as T`, so it gets the same report.
+#[test]
+fn an_assertion_in_jsdoc_is_reported_like_one_in_typescript() {
+    for (from, to, expected) in [
+        ("unknown", "string", vec!["CST001"]),
+        ("string | number", "string", vec!["CST001"]),
+        ("{ id: string }", "{ id: string, name: string }", vec!["CST001"]),
+        ("unknown[]", "string[]", vec!["CST001"]),
+        ("string", "string", vec![]),
+        ("string", "string | number", vec![]),
+        ("string", "unknown", vec![]),
+    ] {
+        let found = [
+            ("typed.ts", format!("export const read = (value: {from}) => value as {to};\n")),
+            (
+                "script.js",
+                format!(
+                    "/** @param {{{from}}} value */\nexport const read = (value) => /** @type {{{to}}} */ (value);\n"
+                ),
+            ),
+        ]
+        .map(|(file, text)| {
+            let config = TSCONFIG.replacen("\"target\"", "\"allowJs\": true, \"target\"", 1);
+            let file = format!("src/{file}");
+            let directory = scratch("jsdoc-assertion", &[("tsconfig.json", &config), (&file, &text)]);
+            let (code, found) = report(&directory, &["check"]);
+            assert_eq!(
+                (code, errors(&found)),
+                (i32::from(!expected.is_empty()), expected.clone()),
+                "{text}: {found:#}"
+            );
+            found["diagnostics"].as_array().unwrap().iter().map(|one| one["message"].clone()).collect::<Vec<_>>()
+        });
+        let [typed, script] = found;
+        assert_eq!(typed, script, "{from} as {to}");
+    }
+}

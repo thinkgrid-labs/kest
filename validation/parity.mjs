@@ -143,8 +143,10 @@ function compareRules(name, config, cwd, report) {
     if (rule === "return-await" && message.id !== ESCAPES) continue;
     theirs.add(`${CODES[rule]} ${shown(cwd, file)}:${range.pos}-${range.end}`);
   }
-  // Stricter on purpose: tsgolint accepts a discarded promise in `return void save()` and a base class of type `any`.
+  // Stricter on purpose: tsgolint accepts a discarded promise in `return void save()`, a base class of type `any`, and every
+  // assertion in JSDoc, which is the only kind that JavaScript has.
   const isStricter = ({ code, message, location: { file, start } }) => {
+    if (code === "CST001") return /\.[cm]?jsx?$/.test(file);
     if (code === "ANY003") return message.endsWith("as a base class");
     return code === "PRM001" && /\bvoid[\s(]*$/.test(textOf(file).subarray(0, start.offset).toString("utf8"));
   };

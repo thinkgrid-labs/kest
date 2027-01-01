@@ -1,0 +1,4 @@
+{
+  "compilerOptions": { "target": "esnext", "module": "esnext", "moduleResolution": "bundler", "lib": ["esnext", "dom"], "types": [], "rootDir": "src", "outDir": "dist" },
+  "include": ["src"]
+}
