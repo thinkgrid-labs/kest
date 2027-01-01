@@ -260,6 +260,13 @@ statement takes it back, and `createTransport` of `nodemailer` with `jsonTranspo
 in its options. These only write the mail out. With `pool`, `url`, `...` or a computed value next to them, or if other code gets the
 options too, it is reported.
 
+Two more forms are fine if the file does nothing with the transport but call `sendMail`, `verify` and `close`:
+
+- `jsonTransport: true` or `streamTransport: true` comes from a constant that is spread in the options, or from an assignment right
+  before the call
+- the options are a transport of your own, an object with a function `send`. nodemailer does not connect then. The function may
+  not use `this`, and of the mail only `mail.message` and `mail.data`, because everything else leads back to the settings
+
 A report does not say that somebody can attack the program. It says that this connection does not know whom it talks to. In a
 test against a local server that can be what you want. There is no setting for test directories: ask for an
 [exception](adopting.md#security-rules) for the line.
@@ -406,8 +413,8 @@ These are reported although they are fine:
 - SEC001 for a named import, as in `import { execSync } from "node:child_process"`, after the file replaced the function on the
   default import and called `syncBuiltinESMExports()`
 - SEC002 for a `Pool` of `pg` whose `Client.prototype.connect` is replaced. Only `new Client(...)` is recognized
-- SEC002 for `createTransport` of `nodemailer` with a transport of your own, an object with a `send` function, if its fields
-  include `tls: { rejectUnauthorized: false }`. nodemailer does not read them there
+- SEC002 for `createTransport` of `nodemailer` that never connects, if the file [does not show it](#sec002-connections-that-accept-any-certificate),
+  for example because a parameter decides or the transport is exported
 - A handler that throws only after waiting for a promise that never settles, as in `await new Promise(() => {})`. Kest
   sees this only if the type is `Promise<never>`
 

@@ -12,6 +12,7 @@
 mod calls;
 mod checks;
 mod entry;
+mod fields;
 mod judge;
 mod library;
 mod names;

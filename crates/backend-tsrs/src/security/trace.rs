@@ -178,7 +178,7 @@ pub(super) struct Uses {
     /// Assignments to something in it, as in `options.host = value`.
     pub(super) fields: Vec<(Read, Option<P<Node>>)>,
     /// `list.push(value)`.
-    pushes: Vec<P<Node>>,
+    pub(super) pushes: Vec<P<Node>>,
 }
 
 /// The values that a class assigns to its fields, with the names of the fields.
