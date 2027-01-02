@@ -22,6 +22,8 @@ Policy 0.13 (in development), compiler tsrs 7.1.2 (TypeScript 7.1.2). Update the
 - SEC002 no longer reports `nodemailer` options that get `jsonTransport` or `streamTransport` from a constant or an assignment
   right before, or a mail transport of your own, if the file only sends mail with it.
 - Still reports type assertions in JSDoc in JavaScript files, which the newer compiler leaves out.
+- JavaScript with a JSDoc `@callback` without `@returns` gets a verdict. Before, one such comment ended the check of the whole project
+  with an internal error and exit 3.
 - Some findings of ANY003 change, without a statement that is no longer reported:
   - `class A extends value.Base` with `value` of type `any` has a second finding, for `.Base`.
   - `(value.a).b` has one finding, for `.a`, as `value.a.b` always had.

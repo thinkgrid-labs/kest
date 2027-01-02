@@ -50,3 +50,22 @@ export const noParentheses = (value) => {
   const copy = value;
   return copy;
 };
+
+/**
+ * Without `@returns`, as most of these are written. Nobody uses what it returns.
+ * @callback Done
+ * @param {Error | null} error
+ * @param {string} [name]
+ */
+
+/** @param {Done} done */
+export const finish = (done) => {
+  done(null, "a");
+};
+
+/** @type {Done} */
+export const report = (error) => error === null;
+
+finish((error) => {
+  if (error !== null) throw error;
+});

@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::process::Command;
 
-use common::{BIN, files, fixtures, json, names, outline, project, report, run, scratch};
+use common::{BIN, TSCONFIG, errors, files, fixtures, json, names, outline, project, report, run, scratch};
 use serde_json::Value;
 
 fn assert_expected(fixture: &str, report: &Value) {
@@ -293,5 +293,25 @@ fn human_output_explains_the_violation() {
     let text = String::from_utf8(run(&directory, &["check"]).stdout).unwrap();
     for part in ["error[ANY001]", "--> src/index.ts:1:15", "1 | export let a: any = 1;", "^^^", "= why:", "= help:"] {
         assert!(text.contains(part), "missing {part:?} in:\n{text}");
+    }
+}
+
+/// The compiler makes up the result type of these callbacks, so it has no place in the source.
+#[test]
+fn a_callback_without_a_result_type_does_not_end_the_check() {
+    let config = TSCONFIG.replacen("\"target\"", "\"allowJs\": true, \"target\"", 1);
+    for (name, tags) in [
+        ("alone", "@callback Done"),
+        ("namespace", "@callback Names.Inner.Done"),
+        ("template", "@template T\n * @callback Done\n * @param {T} value"),
+        ("this", "@callback Done\n * @this {Date}\n * @param {Date} value"),
+        ("untyped", "@callback Done\n * @returns something"),
+    ] {
+        let source = format!("/**\n * {tags}\n */\n\n/** @param {{any}} value */\nexport const read = (value) => 1;\n");
+        let directory = scratch(&format!("callback-{name}"), &[("tsconfig.json", &config), ("src/index.js", &source)]);
+        let (code, found) = report(&directory, &["check"]);
+        // Only the `any` that is written, which the error had hidden.
+        assert_eq!((code, errors(&found)), (1, vec!["ANY001"]), "{name}: {found:#}");
+        assert_eq!(found["incomplete"].as_array().unwrap().len(), 0, "{name}");
     }
 }

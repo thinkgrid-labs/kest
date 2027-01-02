@@ -296,7 +296,9 @@ COV001 names, in the directory of the root `tsconfig.json` and below:
 And wherever it is, also in a hidden directory or behind a link:
 
 - JavaScript that a checked source imports, whether or not a hand-written declaration describes it. The declaration says
-  what the code is meant to do. Nothing compares the two. Output that a build writes from a checked source is left out
+  what the code is meant to do. Nothing compares the two. Output that a build writes from a checked source is left
+  out. Kest goes by its place and does not read it: **an old output, or one that something else has changed, is not noticed**.
+  Build again before you run or publish it
 - JavaScript, or TypeScript that no project includes, that a checked source starts by a path that is written out:
 
   | | |
@@ -333,6 +335,9 @@ The tool does not make TypeScript sound. It believes what code declares about it
   field, additions to global types
 - Overloads: the listed signatures are not compared closely with the function behind them
 - Methods: an object whose method takes only `Order` is accepted where one that takes `unknown` is expected
+
+In JavaScript, `{*}` in JSDoc is `any`, and so is the result of a `@callback` without `@returns`. ANY001 names neither. What is done
+with such a value is reported, but an `async` function in the place of such a callback is not: write `@returns {void}`.
 
 A promise that is passed to a function counts as handled if the function mentions it at all, or if Kest cannot see its
 body. `function log(value: unknown): void { console.log(value); }` handles nothing, and `log(save())` is not reported.
