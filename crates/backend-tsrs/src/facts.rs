@@ -219,6 +219,9 @@ impl FileFacts<'_> {
         let mut findings = Vec::new();
         visit(self.file.as_node(), &mut |node| {
             let (kind, message) = match node.kind() {
+                // `@callback` without `@returns`: the parser adds the `any` itself, so it has no place in the source and
+                // nobody wrote it. What is done with such a result is reported like any other use of `any`.
+                Kind::AnyKeyword if node.pos().is_synthetic() => return,
                 Kind::AnyKeyword => (FindingKind::ExplicitAny, "explicit `any` is not allowed"),
                 Kind::NonNullExpression => (FindingKind::NonNullAssertion, "non-null assertion `!` is not allowed"),
                 // Prefix `!x` is an operator, not a node; `!` is a node of its own only on a declaration.
