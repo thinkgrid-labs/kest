@@ -306,6 +306,152 @@ fn only_what_runs_first_can_check() {
     );
 }
 
+/// How a wrapper hands the request on, written in ways that real projects use.
+const WRAPPERS: [&str; 7] = [
+    "const wrap = (run: Run): express.Handler => (req, res, next) => { run(req, res, next).catch(next); };\n",
+    "const wrap = (run: Run): express.Handler => async (q, s, next) => { try { await run(q, s, next); } catch (e) { next(e); } };\n",
+    "const wrap = (run: Run): express.Handler => (...args) => { Promise.resolve(run(...args)).catch(args[args.length - 1] as express.Next); };\n",
+    "const wrap = (run: Run): express.Handler => { return function (...args) { run.apply(undefined, args).catch(args[2]); }; };\n",
+    "const inner = (run: Run): express.Handler => (req, res, next) => { run(req, res, next).catch(next); };\nconst wrap = (run: Run) => inner(run);\n",
+    "function wrap(run: Run): express.Handler { return (req, res, next) => { if (!req.headers[\"x\"]) { res.send(\"no\"); return; } run(req, res, next).catch(next); }; }\n",
+    "const wrap = (run: Run): express.Handler => (req, res, next) => { run({ query: req.query } as express.Request, res, next).catch(next); };\n",
+];
+const RUN: &str = "type Run = (req: express.Request, res: express.Response, next: express.Next) => Promise<void>;\n";
+const SHOW: &str = "async (req, res) => { res.send(execSync(`ls ${req.query[\"d\"]}`)); }";
+const CHECK: &str = "if (!/^[a-z]+$/.test(String(req.query[\"d\"]))) { res.send(\"no\"); return; }";
+
+#[test]
+fn a_handler_gets_what_its_wrapper_passes_on() {
+    let mut routes = Vec::new();
+    for wrapper in WRAPPERS {
+        routes.push(format!("{RUN}{wrapper}app.get(\"/x\", wrap({SHOW}));"));
+        // What another route does with the same wrapper says nothing about this one.
+        routes.push(format!(
+            "{RUN}{wrapper}app.get(\"/a\", wrap(async (req, res) => {{ {CHECK} res.send(1); }}));\nconst show = wrap({SHOW});\napp.get(\"/x\", show);"
+        ));
+        // A middleware that gets another object may check that, so nothing is said about what comes after it.
+        if !wrapper.contains("{ query") {
+            routes.push(format!(
+                "{RUN}{wrapper}app.use(wrap(async (_req, _res, next) => {{ next(); }}));\napp.get(\"/x\", wrap({SHOW}));"
+            ));
+        }
+    }
+    let plain = WRAPPERS[0];
+    // A header says nothing about the rest, and an answer without `return` stops nothing.
+    routes.push(format!(
+        "{RUN}{plain}app.use((req, res, next) => {{ if (req.get(\"x-role\") === \"user\") next(); else res.send(\"no\"); }});\napp.get(\"/x\", wrap({SHOW}));"
+    ));
+    let answers = CHECK.replace(" return;", "");
+    routes.push(format!(
+        "{RUN}{plain}app.get(\"/x\", wrap(async (req, res) => {{ {answers} res.send(execSync(`ls ${{req.query[\"d\"]}}`)); }}));"
+    ));
+    let routes: Vec<&str> = routes.iter().map(String::as_str).collect();
+    check_all("security-wrapped", IMPORTS, &routes, &["SEC001"]);
+
+    let directory = scratch_with_javascript("security-wrapped-files");
+    let wrap =
+        "export const wrap = (run) => (req, res, next) => { Promise.resolve(run(req, res, next)).catch(next); };\n";
+    write(&directory, "src/wrap.mjs", wrap);
+    let head = "import express from \"express\";\nimport { execSync } from \"node:child_process\";\nimport { wrap } from \"./wrap.mjs\";\nexport const app = express();\n";
+    check_files(&directory, "mjs", head, &[&format!("app.get(\"/x\", wrap({SHOW}));")], &["SEC001"]);
+}
+
+#[test]
+fn a_wrapper_that_checks_or_keeps_the_request_is_fine() {
+    let plain = WRAPPERS[0];
+    let mut routes = vec![
+        // Another function gets the handler, or nothing does, or something else comes instead of the request.
+        format!(
+            "{RUN}const wrap = (run: Run): express.Handler => (_req, res, next) => {{ run({{ query: {{ d: \"a\" }} }} as unknown as express.Request, res, next).catch(next); }};\napp.get(\"/x\", wrap({SHOW}));"
+        ),
+        format!(
+            "{RUN}const wrap = (_run: Run): express.Handler => (_req, res) => {{ res.send(1); }};\napp.get(\"/x\", wrap({SHOW}));"
+        ),
+        format!("{RUN}const wrap = (run: Run) => [run];\nexport const list = wrap({SHOW});"),
+        format!(
+            "{RUN}const wrap = (run: Run): express.Handler => (req, res, next) => {{ {CHECK} run(req, res, next).catch(next); }};\napp.get(\"/x\", wrap({SHOW}));"
+        ),
+        format!(
+            "{RUN}const wrap = (run: Run): express.Handler => (...args) => {{ const [req, res] = args; {CHECK} run(...args).catch(args[2]); }};\napp.get(\"/x\", wrap({SHOW}));"
+        ),
+        format!(
+            "{RUN}let wrap = (run: Run): express.Handler => (req, res, next) => {{ run(req, res, next).catch(next); }};\nwrap = (_run) => (_req, res) => {{ res.send(1); }};\napp.get(\"/x\", wrap({SHOW}));"
+        ),
+        format!(
+            "{RUN}{plain}{{ const wrap = (_run: Run): express.Handler => (_req, res) => {{ res.send(1); }}; app.get(\"/x\", wrap({SHOW})); }}\nexport const outer = wrap;"
+        ),
+    ];
+    for wrapper in WRAPPERS {
+        routes.push(format!("{RUN}{wrapper}app.get(\"/x\", wrap(async (req, res) => {{ {CHECK} res.send(execSync(`ls ${{req.query[\"d\"]}}`)); }}));"));
+        let check = format!("async (req, res, next) => {{ {CHECK} next(); }}");
+        routes.push(format!("{RUN}{wrapper}app.use(wrap({check}));\napp.get(\"/x\", wrap({SHOW}));"));
+        routes.push(format!("{RUN}{wrapper}app.get(\"/x\", wrap({check}), wrap({SHOW}));"));
+    }
+    let strict = "(req) => /^[a-z]+$/.test(String(req.query[\"d\"]))";
+    let needs = format!(
+        "{RUN}type Good = (req: express.Request) => boolean;\n\
+         const need = (good: Good) => (run: Run): express.Handler => (req, res, next) => {{ if (!good(req)) {{ res.send(\"no\"); return; }} run(req, res, next).catch(next); }};\n\
+         app.get(\"/a\", need(() => true)(async (_req, res) => {{ res.send(1); }}));\n"
+    );
+    let gate = format!("async (req, res, next) => {{ {CHECK} next(); }}");
+    routes.extend([
+        // The check of this call, and not that of the first one.
+        format!("{needs}app.get(\"/x\", need({strict})({SHOW}));"),
+        // Two layers of the same wrapper are two functions.
+        format!("{RUN}{plain}app.use(wrap(wrap({gate}) as unknown as Run));\napp.get(\"/x\", wrap({SHOW}));"),
+        // The answer of the check goes to the handler, or the handler gives back what runs later.
+        format!("{RUN}const wrap = (run: (req: express.Request, res: express.Response, good: boolean) => void): express.Handler => (req, res) => {{ run(req, res, /^[a-z]+$/.test(String(req.query[\"d\"]))); }};\napp.get(\"/x\", wrap((req, res, good) => {{ if (!good) return; res.send(execSync(`ls ${{req.query[\"d\"]}}`)); }}));"),
+        format!("const wrap = (make: (req: express.Request, res: express.Response) => () => void): express.Handler => (req, res) => {{ const run = make(req, res); {CHECK} run(); }};\napp.get(\"/x\", wrap((req, res) => () => {{ res.send(execSync(`ls ${{req.query[\"d\"]}}`)); }}));"),
+        // An answer of the project itself can stop the handler.
+        format!("{RUN}const wrap = (run: Run): express.Handler => (req, res, next) => {{ const own = {{ send: (text: unknown) => {{ res.send(text); throw new Error(\"sent\"); }} }} as unknown as express.Response; run(req, own, next).catch(() => undefined); }};\napp.get(\"/x\", wrap(async (req, res) => {{ {} res.send(execSync(`ls ${{req.query[\"d\"]}}`)); }}));", CHECK.replace(" return;", "")),
+        // Other functions see all arguments.
+        format!("{RUN}const check: express.Handler = (req, res) => {{ {CHECK} }};\nconst wrap = (run: Run): express.Handler => (...args) => {{ check(...args); run(...args).catch(args[2]); }};\napp.get(\"/x\", wrap({SHOW}));"),
+    ]);
+    let routes: Vec<&str> = routes.iter().map(String::as_str).collect();
+    check_all("security-wrapped-fine", IMPORTS, &routes, &[]);
+}
+
+/// For a wrapped handler, whatever may run before it counts. One without a wrapper is judged as before.
+#[test]
+fn a_check_before_a_wrapped_handler_counts_wherever_it_is_registered() {
+    let head = format!(
+        "{IMPORTS}{RUN}{}const check: express.Handler = (req, res, next) => {{ {CHECK} next(); }};\n",
+        WRAPPERS[0]
+    );
+    let route = format!("app.get(\"/x\", wrap({SHOW}));");
+    check_all(
+        "security-before",
+        &head,
+        &[
+            &format!("app.use(check);\n{route}"),
+            &format!("app.get(\"/x\", check);\n{route}"),
+            &format!("app.get(\"/X/\", check);\n{route}"),
+            &format!("app.get(\"/:any\", check);\n{route}"),
+            &format!("guard(app);\n{route}\nfunction guard(to: express.Router) {{ to.use(check); }}"),
+            &format!("const guards = express.Router();\nguards.use(check);\napp.use(guards);\n{route}"),
+            &format!(
+                "app.use((req, res, next) => {{ if (/^.x.d=[a-z]+$/.test(req.url)) next(); else res.send(\"no\"); }});\n{route}"
+            ),
+            &format!("app.use((req, _res, next) => {{ req.query = {{ d: \"a\" }}; next(); }});\n{route}"),
+        ],
+        &[],
+    );
+    check_all(
+        "security-before-open",
+        &head,
+        &[
+            &format!("{route}\napp.use(check);"),
+            &format!("app.get(\"/y\", check);\n{route}"),
+            &format!(
+                "app.use((req, res, next) => {{ console.log(req.url); if (req.headers[\"host\"]) next(); else res.send(\"no\"); }});\n{route}"
+            ),
+            // What a function adds to another router says nothing about this one.
+            &format!("const guard = (to: express.Router) => {{ to.use(check); }};\nguard(express.Router());\n{route}"),
+        ],
+        &["SEC001"],
+    );
+}
+
 /// Pipes and guards apply to a whole project, so each case is one.
 #[test]
 fn a_nest_route_passes_what_it_gets_unless_something_checks_it() {

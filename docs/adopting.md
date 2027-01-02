@@ -266,9 +266,10 @@ router.get("/articles", handled(async (request, response) => {
 }));
 ```
 
-With this wrapper, **SEC001 does not look at the handler**: 0.1.0 does not follow a handler through a function of the project, so input
-of the request that reaches a shell there is not reported. Where a handler starts programs, attach `next` to the promise instead.
-SEC001 sees that form. See the [known gaps](rules.md#known-gaps).
+SEC001 follows the request through such a wrapper into the handler. It reads the code of the wrapper, whatever its name is, so the
+wrapper has to be a function of the project, in TypeScript or in a file that is loaded with `import`. **It does not see the
+handlers of a wrapper from a package**, such as `express-async-handler`, or from a file that JavaScript loads with `require`.
+[What else it does not follow](rules.md#known-gaps).
 
 Express 5 waits for the promise, and its types say so, so nothing is reported there. For existing handlers, use the
 baseline.

@@ -56,7 +56,7 @@ impl Tracer<'_, '_> {
             }
         }
         match self.thing(callee) {
-            Some(Thing::Function(function)) => self.result(function, call),
+            Some(Thing::Function(function, _)) => self.result(function, call),
             Some(Thing::Export(export)) => match (export.module, export.name()) {
                 ("path", "join" | "resolve" | "normalize" | "basename") => {
                     let mut whole = Vec::new();
@@ -193,7 +193,7 @@ impl Tracer<'_, '_> {
                     Argument::Written(function) => self.thing(function),
                     _ => None,
                 };
-                let Some(Thing::Function(function)) = function else { return Some(unknown()) };
+                let Some(Thing::Function(function, _)) = function else { return Some(unknown()) };
                 // Its parameter gets the elements, which `parameter` finds by itself.
                 let mut parts = Vec::new();
                 for result in super::trace::returned(function) {

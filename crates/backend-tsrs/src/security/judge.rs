@@ -428,7 +428,7 @@ impl Tracer<'_, '_> {
 
     /// The texts for which the function `test` gives something that counts as yes.
     pub(super) fn that_please(&mut self, test: P<Node>) -> u64 {
-        let Some(Thing::Function(asked)) = self.thing(test) else { return 0 };
+        let Some(Thing::Function(asked, _)) = self.thing(test) else { return 0 };
         self.that_pass(|tracer, trial| {
             let value = Val::Text(trial.text.to_string());
             tracer.answer_to(asked, value, trial).map(|answer| answer.is_true())
