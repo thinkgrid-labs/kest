@@ -3,6 +3,7 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
+use kest_core::Compiled;
 use kest_core::exceptions::absolute;
 
 /// Most directory entries looked at.
@@ -12,9 +13,24 @@ const TYPESCRIPT: [&str; 4] = [".ts", ".tsx", ".mts", ".cts"];
 /// JavaScript extensions, each with the declaration that describes such a file.
 const JAVASCRIPT: [(&str, &str); 4] = [(".js", ".d.ts"), (".jsx", ".d.ts"), (".mjs", ".d.mts"), (".cjs", ".d.cts")];
 
-/// Absolute paths of the sources under `base` that are not in `covered`, sorted.
+/// Extensions of compiled files, each with one that the source can have.
+const COMPILED: [(&str, &str); 10] = [
+    (".js", ".ts"),
+    (".js", ".tsx"),
+    (".js", ".js"),
+    (".js", ".jsx"),
+    (".jsx", ".tsx"),
+    (".jsx", ".jsx"),
+    (".mjs", ".mts"),
+    (".mjs", ".mjs"),
+    (".cjs", ".cts"),
+    (".cjs", ".cjs"),
+];
+
+/// Absolute paths of the sources that are not in `covered`, sorted: those of `loaded`, which projects load from anywhere,
+/// and those under `base`. What was `compiled` from a covered source is fine.
 ///
-/// That is:
+/// The latter are:
 /// - every TypeScript file that is not a declaration
 /// - JavaScript that a checked declaration vouches for: nothing compares the two
 /// - JavaScript in a directory with checked sources, where a file could have been renamed to escape the check. In the
@@ -24,10 +40,16 @@ const JAVASCRIPT: [(&str, &str); 4] = [(".js", ".d.ts"), (".jsx", ".d.ts"), (".m
 ///
 /// # Errors
 /// When there are too many files to look at all of them.
-pub(crate) fn uncovered(base: &str, covered: &BTreeSet<&str>) -> Result<Vec<String>, String> {
+pub(crate) fn uncovered<'a>(
+    base: &str,
+    covered: &BTreeSet<&str>,
+    loaded: impl Iterator<Item = &'a String>,
+    compiled: &[Compiled],
+) -> Result<Vec<String>, String> {
     let with_sources: BTreeSet<&str> =
         covered.iter().filter_map(|path| path.rsplit_once('/')).map(|(directory, _)| directory).collect();
-    let mut found = BTreeSet::new();
+    // What one project loads can be checked by another.
+    let mut found: BTreeSet<String> = loaded.filter(|path| !is_compiled(path, compiled, covered)).cloned().collect();
     let mut directories = vec![PathBuf::from(base)];
     let mut left = MAX_ENTRIES;
     while let Some(directory) = directories.pop() {
@@ -83,6 +105,21 @@ fn needs_a_check(path: &str, covered: &BTreeSet<&str>, beside_sources: bool) -> 
     is_typescript || is_unchecked_javascript
 }
 
+/// Whether the JavaScript file `path` is what one of the projects writes for a source in `covered`.
+fn is_compiled(path: &str, compiled: &[Compiled], covered: &BTreeSet<&str>) -> bool {
+    compiled.iter().any(|Compiled { directory, sources }| {
+        let inside = path.strip_prefix(directory.trim_end_matches('/')).filter(|rest| rest.starts_with('/'));
+        inside.is_some_and(|rest| {
+            COMPILED.iter().any(|(extension, source)| {
+                let stem = rest.strip_suffix(extension);
+                stem.is_some_and(|stem| {
+                    covered.contains(format!("{}{stem}{source}", sources.trim_end_matches('/')).as_str())
+                })
+            })
+        })
+    })
+}
+
 fn shown(path: &Path) -> String {
     absolute("", &path.to_string_lossy())
 }
@@ -112,6 +149,23 @@ mod tests {
         ] {
             let actual = (needs_a_check(path, &covered, false), needs_a_check(path, &covered, true));
             assert_eq!(actual, expected, "{path}");
+        }
+    }
+
+    #[test]
+    fn only_the_output_of_a_covered_source_is_compiled() {
+        let covered = BTreeSet::from(["/p/src/a.ts", "/p/src/in/b.mts"]);
+        let compiled = [Compiled { directory: "/p/dist/".into(), sources: "/p/src".into() }];
+        for (path, expected) in [
+            ("/p/dist/a.js", true),
+            ("/p/dist/in/b.mjs", true),
+            ("/p/dist/b.mjs", false),
+            ("/p/dist/a.mjs", false),
+            ("/p/dist/other.js", false),
+            ("/p/distant/a.js", false),
+            ("/p/src/a.js", false),
+        ] {
+            assert_eq!(is_compiled(path, &compiled, &covered), expected, "{path}");
         }
     }
 }

@@ -7,6 +7,13 @@ The version of Kest and the version of its policy are separate. The policy chang
 
 Policy 0.13 (in development), compiler tsrs 7.1.2 (TypeScript 7.1.2). Update the fingerprint for `--expect-policy`.
 
+- **`--require-coverage` can fail where it passed before.** COV001 now also names scripts that nothing checks and that a checked
+  source starts by a fixed path: `require("./x")`, `createRequire(import.meta.url)("./x")` and
+  `new Worker(new URL("./x.js", import.meta.url))`. Without that option it is a warning. Add the files to `include`, with `allowJs`
+  for JavaScript, or accept them for a time in `strict-exceptions.json`.
+  [What is still not seen](https://github.com/thinkgrid-labs/kest/blob/main/docs/rules.md#known-gaps).
+- COV001 no longer names a file that another project of the same run checks, nor what such a project compiles from a checked
+  source into its `outDir`.
 - Finds more: `async [Symbol.dispose]()` where a synchronous one is expected, an assignment of a promise as a condition, and
   `Set<any>` returned where an intersection of function types is expected.
 - No longer reports correct code: `(promise.catch)(handler)`, `promise["finally"]` by a constant name, an async callback for a

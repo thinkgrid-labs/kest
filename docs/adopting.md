@@ -34,7 +34,9 @@ This writes `strict-baseline.json`. From then on only new violations fail.
   PRM001. If an entry was only for that, run `kest baseline --shrink`. Policy 0.9 adds [SEC001 and SEC002](#security-rules).
   Policy 0.10 finds more with SEC001: input whose check lets commands through. No other rule changed, and existing entries
   stay valid. Policy 0.11 finds more with SEC001 and SEC002 in files that load libraries with `require`, and policy 0.12 in files
-  that replace a function of a library, [see below](#from-policy-010-to-012).
+  that replace a function of a library, [see below](#from-policy-010-to-012). Policy 0.13 finds more with COV001: scripts that are
+  started by a fixed path with `require`, `createRequire` or `new Worker`. That is a warning. With `--require-coverage` it is an
+  error, and then it needs an entry, or better, [a project that includes the file](rules.md#source-that-nothing-checks).
 - It ends on the given date, at most a year away.
 
 When the baseline is empty, delete it and drop `--migration`.

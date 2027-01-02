@@ -58,7 +58,9 @@ While a baseline is in use, add `--migration`. The check then accepts the approv
   that allows more than the entry there. For a project in a subdirectory, name the same subdirectory:
   `-p packages/app --trusted .trusted/packages/app`.
 - `--require-coverage` fails when a source file belongs to no checked project. This catches `exclude`, files renamed to
-  JavaScript beside checked sources, and JavaScript that is imported through a hand-written declaration. [What it does not see](rules.md#source-that-nothing-checks).
+  JavaScript beside checked sources, JavaScript that is imported through a hand-written declaration, and scripts that are started
+  by a fixed path with `require`, `createRequire` or `new Worker`. It is no proof that all code that runs was checked:
+  [what it does not see](rules.md#known-gaps).
 - `--expect-policy` fails on another policy version. `kest --version` prints the value.
 
 The `strict-policy` branch holds only the approved `strict-exceptions.json` and `strict-baseline.json`, at the same paths

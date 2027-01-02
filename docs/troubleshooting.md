@@ -35,6 +35,10 @@ If a config extends another one that has a removed setting, `null` takes it out:
 **COV001 for JavaScript that has a declaration.** The declaration describes the file, and nothing compares the two. Turn it
 into TypeScript, or set `allowJs` so that it is checked. Until then, accept it in `strict-exceptions.json`.
 
+**COV001 for a script behind `require(...)` or `new Worker(...)`.** Since policy 0.13, Kest looks for the file. Add it to `include`, with
+`allowJs` if it is JavaScript. If a worker needs other settings, give it a `tsconfig.json` of its own and name that in
+`references` of the root config. Without `--require-coverage` it is a warning.
+
 **PRM001 although there is a `.catch`.** The handler always throws, so nothing handles the rejection. That includes
 a handler that logs the error and throws it again. To end the process, call `process.exit(1)`.
 

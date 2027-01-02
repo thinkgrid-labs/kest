@@ -297,6 +297,21 @@ And wherever it is, also in a hidden directory or behind a link:
 
 - JavaScript that a checked source imports, whether or not a hand-written declaration describes it. The declaration says
   what the code is meant to do. Nothing compares the two. Output that a build writes from a checked source is left out
+- JavaScript, or TypeScript that no project includes, that a checked source starts by a path that is written out:
+
+  | | |
+  |---|---|
+  | `require("./x")` | The `require` of Node.js, also under another name |
+  | `createRequire(import.meta.url)("./x")` | Also through constants, and with `__filename` or `import.meta.filename` |
+  | `new Worker(new URL("./x.js", import.meta.url))` | The `Worker` of `node:worker_threads` and of browsers. The `URL` can be in a constant |
+
+  The path can also be a `#name` from `package.json`. Kest looks for the file as Node.js does, and compares it with everything that
+  the run checked. A function or a class of your own with one of these names is not meant, nor are JSON files, installed
+  packages, or a file that does not exist
+
+To get such a file checked, turn it into TypeScript, or set `allowJs`, and add it to `include`. A worker with settings of its
+own can have its own `tsconfig.json` if [`references`](https://www.typescriptlang.org/docs/handbook/project-references.html)
+of the root config lead to it.
 
 It does not name JavaScript that nothing imports in a directory of its own, in a hidden directory, in the directory of a
 package (`eslint.config.js`), or beside a source of the same name, which is taken for compiled output. It knows nothing of
@@ -326,9 +341,21 @@ PRM004 is about `return` inside the `try`. A promise that is only started there 
 not see its failure: `try { result = load(new URL(text)); } catch { ... } return result;` The caller still gets the failure,
 and catching only what `new URL` throws can be what is meant.
 
-COV001 follows `import`, `export ... from` and `import("...")` with a fixed text. It does not see JavaScript that is
-started in another way, such as `new Worker(path)`, `createRequire(...)` or `import(name)`. JavaScript in an installed
-package, or in another package of the repository that ships it with declarations, is taken as published code.
+COV001 follows `import`, `export ... from`, `import("...")` and the [forms listed above](#source-that-nothing-checks), if the
+path is written out where it is used. A pass with `--require-coverage` does not mean that every script that can run was
+checked. COV001 does not see
+
+- a path in a variable, or one that is put together: `import(name)`, `require("./" + name)`, `require(path.join(...))`
+- a path from the directory in which the program is started: `new Worker("./x.js")`, `fork("./x.js")`
+- other ways to start code: `fork`, `spawn`, `vm`, `module.require`, `require.call`, `import(new URL(...).href)`, `SharedWorker`, service
+  workers, a class that extends `Worker`, and a loader that is kept in a field or an object, that is made from another place than
+  the file, or that comes from `process.getBuiltinModule`
+- `require("name")` for a package of the same repository
+- files that run although their name is not that of JavaScript, such as `require("./x.txt")`
+- what an unchecked file loads itself, and files that only a tool or `package.json` names
+
+JavaScript in an installed package, or in another package of the repository that ships it with declarations, is taken as
+published code.
 
 A failure that is caught and dropped is not reported, as in `load().catch(() => {})`. Neither is a handler
 

@@ -7,8 +7,8 @@ use kest_core::exceptions::{Ledger, absolute};
 use kest_core::graph::{MAX_PROJECTS, build_order};
 use kest_core::policy::{self, ProjectResult};
 use kest_core::{
-    BackendError, Cause, Check, Description, Diagnostic, Gap, Incomplete, Input, Mode, Mount, Project, ProjectRequest,
-    ProjectStatus, Rule, sha256_list,
+    BackendError, Cause, Check, Compiled, Description, Diagnostic, Gap, Incomplete, Input, Mode, Mount, Project,
+    ProjectRequest, ProjectStatus, Rule, sha256_list,
 };
 
 use crate::supervisor::Engine;
@@ -37,6 +37,8 @@ pub(crate) struct Results {
     pub(crate) problems: Vec<Diagnostic>,
     /// Compiled files of every project that passed.
     pub(crate) artifacts: Vec<Mount>,
+    /// Where projects write compiled files.
+    pub(crate) compiled: Vec<Compiled>,
     /// What could not be analyzed at all. What is missing from a project in `verified` is in its coverage.
     pub(crate) missing: Vec<Incomplete>,
     inputs: Inputs,
@@ -169,6 +171,7 @@ impl Target {
                 self.show(&self.config)
             ));
         }
+        results.compiled = described.values().filter_map(|one| one.compiled.clone()).collect();
         let needed: BTreeSet<&String> = described.values().flat_map(|one| &one.references).collect();
         let mut available: BTreeMap<&String, Available> = BTreeMap::new();
         for (index, config) in order.iter().enumerate() {

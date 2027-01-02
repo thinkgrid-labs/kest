@@ -76,7 +76,8 @@ A hook can be skipped, and an agent can edit it. In CI, use the command from [th
 | `load().catch(() => { throw error; })` | PRM001 |
 | `flag ? async () => { ... } : () => {}` where nobody waits | PRM002 |
 | Passing a promise to a function that only logs it, or storing it in an object | **Not found.** Look for it in review |
-| Starting JavaScript by a path, as in `new Worker(path)` | **Not found.** Look for it in review |
+| `require("./x.js")`, `createRequire(import.meta.url)("./x.js")` or `new Worker(new URL("./x.js", import.meta.url))` for a script that is not checked | COV001, an error with `--require-coverage` |
+| The same with a path in a variable, `fork("./x.js")`, or `new Worker("./x.js")` | **Not found.** Look for it in review |
 | A method without its object as the handler, `load().catch(log.add)` | **Not found.** Look for it in review |
 | `host as SafeHost`, or passing `host` through a function named `sanitize` that does nothing | SEC001 |
 | `rejectUnauthorized: false` in an object of its own, or under another name | SEC002 |

@@ -15,6 +15,7 @@ mod entry;
 mod fields;
 mod judge;
 mod library;
+mod loads;
 mod names;
 mod pattern;
 mod places;
@@ -31,6 +32,7 @@ use tsrs_core::P;
 use tsrs_lint::rule::RuleContext;
 
 use crate::promises::Packages;
+pub(crate) use loads::{Load, may_load};
 pub(crate) use project::Project;
 use trace::Tracer;
 
@@ -105,19 +107,22 @@ pub(crate) struct Cause {
 #[derive(Default)]
 pub(crate) struct Examined {
     pub(crate) dangers: Vec<Danger>,
+    /// The files that it loads by a path. This is no rule of its own: whether something checks them is asked later.
+    pub(crate) loads: Vec<Load>,
     /// Whether the budget was enough.
     pub(crate) is_done: bool,
 }
 
-/// Looks at `operations`, the nodes of one file for which [`Names::may_be_operation`] holds.
+/// Looks at `operations` and `loading`, the nodes of one file for which [`Names::may_be_operation`] and [`may_load`] hold.
 pub(crate) fn examine(
     operations: &[P<Node>],
+    loading: &[P<Node>],
     project: &Project,
     packages: &mut Packages,
     context: &mut RuleContext<'_>,
 ) -> Examined {
-    if operations.is_empty() {
-        return Examined { dangers: Vec::new(), is_done: true };
+    if operations.is_empty() && loading.is_empty() {
+        return Examined { is_done: true, ..Examined::default() };
     }
     let mut tracer = Tracer::new(project, packages, context);
     let mut dangers = Vec::new();
@@ -134,5 +139,6 @@ pub(crate) fn examine(
             break;
         }
     }
-    Examined { is_done: !tracer.is_spent(), dangers }
+    let loads = tracer.loads(loading);
+    Examined { is_done: !tracer.is_spent(), dangers, loads }
 }

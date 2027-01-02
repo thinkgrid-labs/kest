@@ -247,7 +247,16 @@ impl Tracer<'_, '_> {
             let module = written.strip_prefix("node:").unwrap_or(written);
             let is_builtin = matches!(
                 module,
-                "child_process" | "http" | "https" | "module" | "util" | "path" | "url" | "querystring" | "process"
+                "child_process"
+                    | "http"
+                    | "https"
+                    | "module"
+                    | "util"
+                    | "path"
+                    | "url"
+                    | "querystring"
+                    | "process"
+                    | "worker_threads"
             );
             if is_builtin || found.is_empty() {
                 return is_builtin.then(|| Thing::Export(Export { module, major: None, names: Vec::new() }));
@@ -316,7 +325,7 @@ impl Tracer<'_, '_> {
     }
 
     /// The only value that a variable ever gets.
-    fn only_value(&mut self, variable: P<Node>) -> Option<P<Node>> {
+    pub(super) fn only_value(&mut self, variable: P<Node>) -> Option<P<Node>> {
         let name = variable.name()?;
         // For `let { name } = value`, each name has to keep its value by itself.
         if tsrs_ast::is_var_const(variable) || name.kind() != Kind::Identifier {
@@ -991,7 +1000,7 @@ fn always_runs(action: P<Node>) -> bool {
 }
 
 /// `import.meta.url`, `__filename` or `__dirname`.
-fn is_this_file(place: P<Node>) -> bool {
+pub(super) fn is_this_file(place: P<Node>) -> bool {
     match place.kind() {
         Kind::PropertyAccessExpression => key(place) == "url" && inside(place).is_some_and(tsrs_ast::is_import_meta),
         Kind::Identifier => matches!(place.text(), "__filename" | "__dirname"),
