@@ -137,6 +137,10 @@ pub(super) struct Scope {
     frame: Option<usize>,
     /// How many calls the value was followed through to get here.
     pub(super) calls: u8,
+    /// How many wrappers of a handler it was followed through.
+    pub(super) wrappers: u8,
+    /// Whether a wrapped handler is looked at. What is not known for certain then counts as a check.
+    pub(super) is_careful: bool,
     /// Which part of the value is asked for, as a position in [`Tracer::wants`].
     want: usize,
     /// The place that has to be reached for the value to do harm. A check between the place that reads the value and
@@ -244,7 +248,9 @@ pub(super) struct Tracer<'a, 'c> {
     pub(super) answers: Places<(Vec<Look>, Scope), Vec<Answers>>,
     /// Where the input that is tried now stands unchanged, and for which texts, one bit each.
     pub(super) inputs: Places<(P<Node>, Scope), u64>,
-    pub(super) looking: Seen<(P<Node>, usize)>,
+    /// All handlers of Express, once they are asked for.
+    pub(super) routes: Option<Rc<Vec<super::routes::Registration>>>,
+    pub(super) looking: Seen<(P<Node>, usize, Option<usize>)>,
     /// The functions around connections, and whether they read a certificate.
     pub(super) checking: Places<P<Node>, bool>,
     pub(super) probes: Probes,
@@ -378,6 +384,7 @@ impl<'a, 'c> Tracer<'a, 'c> {
             things: Places::default(),
             answers: Places::default(),
             inputs: Places::default(),
+            routes: None,
             looking: Seen::default(),
             checking: Places::default(),
             probes: Probes::new(),
@@ -478,7 +485,7 @@ impl<'a, 'c> Tracer<'a, 'c> {
     }
 
     /// Either of two values.
-    fn either(&mut self, mut first: Value, second: Value) -> Value {
+    pub(super) fn either(&mut self, mut first: Value, second: Value) -> Value {
         self.spend(second.len());
         for shape in second {
             if !first.contains(&shape) {
@@ -970,6 +977,9 @@ impl<'a, 'c> Tracer<'a, 'c> {
             if !self.spend(1) || !is_followed {
                 return self.either(value, unknown());
             }
+            if self.is_in_wrapper(call) {
+                continue;
+            }
             let scope = Scope { goal: self.scope.goal.map(|_| call), ..self.one_call_out() };
             let mut given = self.within(scope, |tracer| tracer.given(argument(call, index), default));
             for part in given.iter_mut().flatten() {
@@ -1037,12 +1047,26 @@ impl<'a, 'c> Tracer<'a, 'c> {
         if self.scope.calls >= MAX_CALLS {
             return None;
         }
+        Some(Scope { calls: self.scope.calls.saturating_add(1), ..self.framed(function, call) })
+    }
+
+    /// The scope in which what `wrapper` makes for `call` runs.
+    pub(super) fn entering_wrapper(&mut self, wrapper: P<Node>, call: P<Node>) -> Scope {
+        Scope { wrappers: self.scope.wrappers.saturating_add(1), is_careful: true, ..self.framed(wrapper, call) }
+    }
+
+    fn framed(&mut self, function: P<Node>, call: P<Node>) -> Scope {
         let outer = self.scope;
         let frame = *self.known_frames.entry((function, call, outer)).or_insert_with(|| {
             self.frames.push(Frame { function, call, outer });
             self.frames.len().saturating_sub(1)
         });
-        Some(Scope { frame: Some(frame), calls: outer.calls.saturating_add(1), want: outer.want, goal: None })
+        Scope { frame: Some(frame), goal: None, ..outer }
+    }
+
+    /// Which call gives the parameters their values.
+    pub(super) fn frame(&self) -> Option<usize> {
+        self.scope.frame
     }
 
     /// The scope of the caller, if `function` is looked at for one call.
@@ -1071,6 +1095,11 @@ impl<'a, 'c> Tracer<'a, 'c> {
     /// The same place, for a value that does harm once `goal` is reached, or for one that is of interest right here.
     pub(super) fn aiming_at(&self, goal: Option<P<Node>>) -> Scope {
         Scope { goal, ..self.scope }
+    }
+
+    /// Any call, for a handler that is wrapped.
+    pub(super) fn carefully(&self) -> Scope {
+        Scope { is_careful: true, ..self.anywhere() }
     }
 
     /// Forgets the call that is looked at.
@@ -1464,7 +1493,7 @@ pub(super) fn formed(value: Value, form: Form) -> Value {
 }
 
 /// Notes that an input goes through `call`.
-fn pass(part: &mut Part, call: P<Node>) {
+pub(super) fn pass(part: &mut Part, call: P<Node>) {
     match part {
         Part::Outside(input) => {
             let input = Rc::make_mut(input);

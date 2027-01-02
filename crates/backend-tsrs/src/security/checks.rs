@@ -34,6 +34,13 @@ struct Question<'q> {
     depth: usize,
 }
 
+impl Question<'_> {
+    /// The same question in a function that the value is handed to.
+    const fn deeper(self) -> Self {
+        Self { depth: self.depth.saturating_add(1), ..self }
+    }
+}
+
 impl Tracer<'_, '_> {
     /// All that looks at the variable before `place` reads it for `keys`, or after that and before the goal. None if there
     /// is no answer for lack of steps.
@@ -133,13 +140,24 @@ impl Tracer<'_, '_> {
             // It can still be read through `arguments`, which is rare enough to call it a look.
             return mentions_arguments(function);
         };
-        if !self.looking.insert((parameter, question.keys.len())) {
+        if !self.looks_first(parameter, question) {
             return false;
         }
-        let question = Question { before: None, depth: question.depth.saturating_add(1), ..question };
+        let question = Question { before: None, ..question.deeper() };
         let found = self.name_is_looked_at(parameter, question);
-        self.looking.remove(&(parameter, question.keys.len()));
+        self.looking.remove(&(parameter, question.keys.len(), self.frame()));
         found
+    }
+
+    /// Whether what is done with `value`, a part of a request, can look at the field `keys` of it or change that.
+    pub(super) fn is_looked_at(&mut self, value: P<Node>, keys: &[&'static str]) -> bool {
+        self.looks(value, Question { before: None, keys, is_composed: false, is_flag: false, depth: 0 })
+    }
+
+    /// Notes that the question is asked for `variable`. False if it is being asked already, which adds nothing. In two wrappers
+    /// with the same code it is two questions, as each has a handler of its own.
+    fn looks_first(&mut self, variable: P<Node>, question: Question<'_>) -> bool {
+        self.looking.insert((variable, question.keys.len(), self.frame()))
     }
 
     /// Whether something looks at a variable, or at the ones that a pattern takes out of the value.
@@ -210,11 +228,10 @@ impl Tracer<'_, '_> {
                 | Kind::NonNullExpression
                 | Kind::TypeAssertionExpression
                 | Kind::AwaitExpression
-                | Kind::SpreadElement
-                | Kind::SpreadAssignment
-                | Kind::ArrayLiteralExpression
-                | Kind::ObjectLiteralExpression
-                | Kind::ShorthandPropertyAssignment => {}
+                | Kind::SpreadElement => {}
+                // Under another name, it would be looked for in the wrong place.
+                kind if is_collected(kind) && self.scope.is_careful => return true,
+                kind if is_collected(kind) => {}
                 Kind::PropertyAssignment if parent.initializer() == Some(node) => {}
                 Kind::TemplateSpan => {
                     question.is_composed = true;
@@ -264,11 +281,11 @@ impl Tracer<'_, '_> {
                     Err(is_composed) => question.is_composed |= is_composed,
                 },
                 Kind::VariableDeclaration => {
-                    if !self.looking.insert((parent, question.keys.len())) {
+                    if !self.looks_first(parent, question) {
                         return false;
                     }
                     let found = self.name_is_looked_at(parent, question);
-                    self.looking.remove(&(parent, question.keys.len()));
+                    self.looking.remove(&(parent, question.keys.len(), self.frame()));
                     return found;
                 }
                 Kind::ForOfStatement => return self.is_element_looked_at(parent, question),
@@ -328,12 +345,12 @@ impl Tracer<'_, '_> {
             return true;
         }
         let Some(&variable) = list.as_variable_declaration_list().declarations().nodes().first() else { return true };
-        if !self.looking.insert((variable, question.keys.len())) {
+        if !self.looks_first(variable, question) {
             return false;
         }
         let keys = question.keys.get(1..).unwrap_or_default();
         let found = self.name_is_looked_at(variable, Question { keys, ..question });
-        self.looking.remove(&(variable, question.keys.len()));
+        self.looking.remove(&(variable, question.keys.len(), self.frame()));
         found
     }
 
@@ -363,7 +380,7 @@ impl Tracer<'_, '_> {
             return true;
         }
         let Some((symbol, declaration)) = self.declaration(target) else { return true };
-        if !self.looking.insert((declaration, question.keys.len())) {
+        if !self.looks_first(declaration, question) {
             return false;
         }
         let uses = self.uses(symbol, declaration);
@@ -379,7 +396,7 @@ impl Tracer<'_, '_> {
                 break;
             }
         }
-        self.looking.remove(&(declaration, question.keys.len()));
+        self.looking.remove(&(declaration, question.keys.len(), self.frame()));
         found
     }
 
@@ -444,6 +461,13 @@ impl Tracer<'_, '_> {
                 | "header"
                 | "at"
         );
+        // `request.get("x-role")` asks for a header.
+        if self.scope.is_careful
+            && matches!(name, "get" | "header")
+            && question.keys.first().is_some_and(|field| super::wrappers::is_input(field))
+        {
+            return Ok(false);
+        }
         if is_kept {
             return Err(call);
         }
@@ -453,7 +477,7 @@ impl Tracer<'_, '_> {
             "forEach" | "map" | "flatMap" | "filter" | "some" | "every" | "find" | "findIndex" => {
                 let function = call.arguments().first().and_then(|&function| self.thing(function));
                 match function {
-                    Some(Thing::Function(function)) => {
+                    Some(Thing::Function(function, _)) => {
                         let is_test = !matches!(name, "forEach" | "map" | "flatMap");
                         let keys = question.keys.get(1..).unwrap_or_default();
                         let looks = self.parameter_is_looked_at(function, 0, Question { keys, ..question });
@@ -517,16 +541,21 @@ impl Tracer<'_, '_> {
                 return Err(false);
             }
         }
-        match self.within(self.anywhere(), |tracer| tracer.thing(callee)) {
+        let is_careful = self.scope.is_careful;
+        let scope = if is_careful { self.scope } else { self.anywhere() };
+        match self.within(scope, |tracer| tracer.thing(callee)) {
             Some(Thing::Export(export))
                 if matches!(export.module, "child_process" | "path" | "url" | "querystring" | "util") =>
             {
                 Err(true)
             }
-            Some(Thing::Function(function)) => {
+            // What a wrapper makes is another matter: its handler would have to be known.
+            Some(Thing::Function(_, Some(_))) if is_careful => Ok(true),
+            Some(Thing::Function(function, _)) => {
                 if self.parameter_is_looked_at(function, position, *question) {
                     // The answer of a look that cannot stop anything is lost if nobody uses it.
-                    return Ok(!is_discarded(call) || self.can_stop(function));
+                    // It can also change the value, which is no different here.
+                    return Ok(is_careful || !is_discarded(call) || self.can_stop(function));
                 }
                 Err(false)
             }
@@ -702,6 +731,17 @@ fn remaining<'k>(read: &Read, keys: &'k [&'static str]) -> Option<&'k [&'static 
     is_same.then(|| keys.get(read.keys.len()..).unwrap_or_default())
 }
 
+/// Whether the value becomes a part of a list or an object.
+const fn is_collected(kind: Kind) -> bool {
+    matches!(
+        kind,
+        Kind::SpreadAssignment
+            | Kind::ArrayLiteralExpression
+            | Kind::ObjectLiteralExpression
+            | Kind::ShorthandPropertyAssignment
+    )
+}
+
 /// `undefined`, `null` or an empty text.
 fn is_empty(value: P<Node>) -> bool {
     let value = bare(value);
@@ -767,7 +807,7 @@ fn is_test_call(call: P<Node>) -> bool {
     )
 }
 
-fn is_rest(declaration: P<Node>) -> bool {
+pub(super) fn is_rest(declaration: P<Node>) -> bool {
     match declaration.kind() {
         Kind::Parameter => declaration.as_parameter_declaration().dot_dot_dot_token().is_some(),
         Kind::BindingElement => declaration.as_binding_element().dot_dot_dot_token().is_some(),

@@ -1,5 +1,5 @@
 declare namespace e {
-  interface Request { query: Record<string, unknown>; params: Record<string, string>; body: unknown; headers: Record<string, string | undefined> }
+  interface Request { query: Record<string, unknown>; params: Record<string, string>; body: unknown; headers: Record<string, string | undefined>; url: string; get(name: string): string | undefined }
   interface Response { headersSent: boolean; status(code: number): this; send(body: unknown): void }
   type Next = (error?: unknown) => void;
   type Handler = (request: Request, response: Response, next: Next) => void;

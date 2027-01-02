@@ -20,11 +20,13 @@ mod names;
 mod pattern;
 mod places;
 mod project;
+mod routes;
 mod schema;
 mod shell;
 mod tls;
 mod trace;
 mod trial;
+mod wrappers;
 
 use kest_core::{FindingKind, Role};
 use tsrs_ast::{Kind, Node};
@@ -47,6 +49,9 @@ const MAX_DEPTH: usize = 10_000;
 
 /// How many calls a value is followed through.
 const MAX_CALLS: u8 = 2;
+
+/// How many wrappers a handler can have around it. They do not count as calls.
+const MAX_WRAPPERS: u8 = 3;
 
 /// Most ways in which one value can be made that are told apart.
 const MAX_SHAPES: usize = 24;

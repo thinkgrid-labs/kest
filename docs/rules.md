@@ -200,7 +200,7 @@ no shell reads it: `execFile("ping", ["-c", "1", "--", host])`.
 |---|---|
 | Input | Tools and prompts of an MCP server, also through `setRequestHandler` (`@modelcontextprotocol/sdk` 1.x, `@modelcontextprotocol/server` 2.x), requests of `node:http` and `node:https`, of Express 4 and 5, and of routes in NestJS 10 to 12 |
 | Shell | `exec`, `execSync`, `spawn`, `spawnSync`, `execFile` and `execFileSync` with `shell`, a shell started by name as in `spawn("sh", ["-c", text])`, and the same through `promisify` |
-| Followed | Variables, templates, `+`, `join`, lists, objects, destructuring, classes, constants of other files, and up to two calls of functions in the project |
+| Followed | Variables, templates, `+`, `join`, lists, objects, destructuring, classes, constants of other files, and up to two calls of functions in the project. Also a handler that functions of the project wrap, up to three of them, as in `app.get("/", handled(async (request) => ...))` |
 
 A finding names the input and the shell command. `related` lists where the input `comesFromHere` and which calls it
 `passesHere`.
@@ -239,6 +239,7 @@ A check counts from where the input comes in until the shell starts, also after 
 
 - a check of another value, after the command, on another way through the function, or before the variable gets a new value
 - a middleware that is added after the route or for another one
+- a check in another route, also if that has the same wrapper
 - a cast, a type, a comment, or a function that is only named `sanitize`. If its body is in sight, its result is followed
 
 A parameter of an exported function is not taken for input. Its name and its type do not say who calls it.
@@ -403,7 +404,14 @@ SEC001 does not see input that
 - goes through `slice`, `split` or `toUpperCase` after a weak check, or is a `request.url` with a weak check
 - comes from an MCP resource, Fastify, Hono, Next.js, `node:net`, a queue, a file, the environment or the command line
 - goes through more than two functions of the project, a library, `replace(...)`, or a class that replaces a method of another
-- reaches a handler that a function of the project wraps, as in `handled(async (request) => ...)`
+- reaches a handler through a wrapper that is a method of a class or comes from a package, that is chosen at run time, or that
+  is not one of at most three around each other
+- reaches a wrapped handler, if the wrapper, or anything that may run before it for the same path, does something with the
+  request that Kest cannot work out. For example, it puts the request into an object, or hands it to a function of a library
+- reaches a handler in a list, as in `app.get("/", [check, show])`, or one that is registered with a path from a parameter
+- is handed on from one handler to the next in `response.locals` or in a field of the request
+- reaches a wrapped handler that another handler calls, or a function that declares `this` as a parameter, as in
+  `function (this: unknown, request, response)`
 - arrives in a NestJS DTO whose class has decorators, or in a project with global guards, pipes or interceptors of its own
 - is read by a function that is passed on, from a variable that gets another value further down
 - reaches a program that starts a shell by itself, or that takes it for an option, such as `git` or `tar`

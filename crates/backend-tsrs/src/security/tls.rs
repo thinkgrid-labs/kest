@@ -170,7 +170,7 @@ impl Tracer<'_, '_> {
         let call = core(value);
         let callee = inside(call).map(core).filter(|_| call.kind() == Kind::CallExpression);
         let Some(callee) = callee.filter(|callee| callee.kind() == Kind::Identifier) else { return value };
-        let Some(Thing::Function(function)) = self.thing(callee) else { return value };
+        let Some(Thing::Function(function, _)) = self.thing(callee) else { return value };
         let Some((symbol, declaration)) = self.declaration(callee) else { return value };
         let uses = self.uses(symbol, declaration);
         match super::trace::returned(function)[..] {
@@ -447,7 +447,7 @@ impl Tracer<'_, '_> {
 
     /// What a function of the project returns.
     fn setting_of_result(&mut self, call: P<Node>, path: &[&'static str]) -> Found {
-        let Some(Thing::Function(function)) = inside(call).and_then(|callee| self.thing(callee)) else {
+        let Some(Thing::Function(function, _)) = inside(call).and_then(|callee| self.thing(callee)) else {
             return Found::Other;
         };
         let Some(scope) = self.entering(function, call) else { return Found::Other };
@@ -464,7 +464,7 @@ impl Tracer<'_, '_> {
             return Found::Absent;
         }
         let Some((symbol, declaration)) = self.declaration(name) else { return Found::Other };
-        if matches!(self.thing(name), Some(Thing::Function(_))) {
+        if matches!(self.thing(name), Some(Thing::Function(..))) {
             // A callback.
             return Found::Absent;
         }

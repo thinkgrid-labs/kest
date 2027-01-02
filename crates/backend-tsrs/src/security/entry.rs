@@ -51,32 +51,32 @@ pub(super) enum What {
 
 /// What stands between a request and a handler of Express.
 #[derive(Clone, Copy, Debug, Default)]
-struct Before {
+pub(super) struct Before {
     /// Something that can change the request or end it, in a way that is not known.
-    is_unclear: bool,
+    pub(super) is_unclear: bool,
     /// Something that reads the body.
     has_parser: bool,
 }
 
 /// A route that handlers are added to one after the other.
-struct Route {
+pub(super) struct Route {
     /// The app or the router.
-    by: P<Node>,
-    path: Option<&'static str>,
+    pub(super) by: P<Node>,
+    pub(super) path: Option<&'static str>,
     is_unclear: bool,
 }
 
 const MCP: &str = "@modelcontextprotocol/sdk";
 const MCP_SERVER: &str = "@modelcontextprotocol/server";
 const NEST: &str = "@nestjs/common";
-const ROUTES: [&str; 8] = ["get", "post", "put", "patch", "delete", "options", "head", "all"];
+pub(super) const ROUTES: [&str; 8] = ["get", "post", "put", "patch", "delete", "options", "head", "all"];
 
 fn input(what: What, owner: impl Into<Rc<str>>, keys: Vec<&'static str>, place: P<Node>) -> Value {
     vec![vec![Part::Outside(Rc::new(Input::new(what, owner.into(), keys, place)))]]
 }
 
 /// The text of a name that is written out, to repeat it in a message.
-fn written(value: Option<&P<Node>>) -> Option<&'static str> {
+pub(super) fn written(value: Option<&P<Node>>) -> Option<&'static str> {
     value.map(|&value| core(value)).filter(|&value| tsrs_ast::is_string_literal_like(value)).map(|value| value.text())
 }
 
@@ -177,6 +177,14 @@ impl Tracer<'_, '_> {
         if let Some(value) = self.nest(function, index) {
             return Some(value);
         }
+        // For one call of the wrapper that made it, only what is done with the result of that call counts.
+        if handed_to(function).is_none()
+            && let Some(maker) = self.unit(function)
+            && let Some((call, scope)) = self.frame_of(maker)
+            && self.gives_back(maker, function)
+        {
+            return self.within(scope, |tracer| tracer.result_gets(call, function, index));
+        }
         let mut found: Option<Value> = None;
         for (call, at) in self.registrations(function) {
             if let Some(value) = self.registered(call, at, index) {
@@ -187,7 +195,7 @@ impl Tracer<'_, '_> {
     }
 
     /// The calls that `function` is handed to, and its position among the arguments.
-    fn registrations(&mut self, function: P<Node>) -> Vec<(P<Node>, usize)> {
+    pub(super) fn registrations(&mut self, function: P<Node>) -> Vec<(P<Node>, usize)> {
         if let Some(call) = handed_to(function) {
             return vec![call];
         }
@@ -198,7 +206,14 @@ impl Tracer<'_, '_> {
                 found.extend(handed_to(call));
             }
         }
-        for name in self.names_of(function) {
+        found.extend(self.registered_by_name(function, &Thing::Function(function, None)));
+        found
+    }
+
+    /// The calls that `value` is handed to under a name, if the name stands for `thing`, and its position.
+    pub(super) fn registered_by_name(&mut self, value: P<Node>, thing: &Thing) -> Vec<(P<Node>, usize)> {
+        let mut found = Vec::new();
+        for name in self.names_of(value) {
             let index = self.project.index();
             for call in index.handed(name) {
                 for (at, &argument) in call.arguments().iter().enumerate() {
@@ -206,8 +221,7 @@ impl Tracer<'_, '_> {
                         return Vec::new();
                     }
                     let is_it = last_name(argument) == Some(name)
-                        && self.within(self.anywhere(), |tracer| tracer.thing(argument))
-                            == Some(Thing::Function(function));
+                        && self.within(self.anywhere(), |tracer| tracer.thing(argument)).as_ref() == Some(thing);
                     if is_it && !found.contains(&(call, at)) {
                         found.push((call, at));
                     }
@@ -217,8 +231,26 @@ impl Tracer<'_, '_> {
         found
     }
 
+    /// Whether `maker` returns `function`, which is written in it.
+    fn gives_back(&mut self, maker: P<Node>, function: P<Node>) -> bool {
+        returned(maker)
+            .into_iter()
+            .any(|one| matches!(self.thing(one), Some(Thing::Function(given, _)) if given == function))
+    }
+
+    /// Whether `call` calls a parameter of a function around its own, as in `(run) => (request) => run(request)`. What that
+    /// passes on is asked for each use of the wrapper.
+    pub(super) fn is_in_wrapper(&mut self, call: P<Node>) -> bool {
+        let Some(callee) = inside(call).map(core).filter(|callee| callee.kind() == Kind::Identifier) else {
+            return false;
+        };
+        let parameter = self.declaration(callee).map(|(_, declaration)| declaration);
+        let wrapper = parameter.filter(|one| one.kind() == Kind::Parameter).and_then(|one| one.parent());
+        wrapper.is_some() && self.unit(call) != wrapper
+    }
+
     /// What the function that `call` takes as argument `at` gets for its parameter `index`.
-    fn registered(&mut self, call: P<Node>, at: usize, index: usize) -> Option<Value> {
+    pub(super) fn registered(&mut self, call: P<Node>, at: usize, index: usize) -> Option<Value> {
         let callee = core(inside(call)?);
         let arguments = call.arguments();
         let is_last = arguments.len() == at.saturating_add(1);
@@ -271,6 +303,12 @@ impl Tracer<'_, '_> {
                     }
                     _ => {}
                 }
+            }
+            Some(Thing::Function(wrapper, None)) => return self.wrapped(wrapper, call, at, index),
+            // `wrap(options)(handler)`: with the options of this call.
+            Some(Thing::Function(wrapper, Some(by))) => {
+                let scope = self.scope_of_wrapped(wrapper, by)?;
+                return self.within(scope, |tracer| tracer.wrapped(wrapper, call, at, index));
             }
             Some(Thing::Export(export)) if matches!(export.module, "http" | "https") => {
                 return (export.name() == "createServer" && is_last).then(|| http(index, call));
@@ -358,7 +396,7 @@ impl Tracer<'_, '_> {
     /// How many parameters the function that `value` stands for has.
     fn parameters(&mut self, value: P<Node>) -> Option<usize> {
         match self.within(self.anywhere(), |tracer| tracer.thing(value))? {
-            Thing::Function(function) => Some(function.parameters().len()),
+            Thing::Function(function, _) => Some(function.parameters().len()),
             _ => None,
         }
     }
@@ -372,7 +410,15 @@ impl Tracer<'_, '_> {
             let Some(Thing::Made { by, .. }) = inside(call).and_then(|callee| self.thing(callee)) else { return false };
             (by, written(call.arguments().first()))
         };
-        let before = self.before(call, by, path, part, 0);
+        let is_wrapped = self.scope.is_careful
+            || call.arguments().iter().any(|&one| {
+                matches!(self.within(self.anywhere(), |tracer| tracer.thing(one)), Some(Thing::Function(_, Some(_))))
+            });
+        let scope = if is_wrapped { self.carefully() } else { self.scope };
+        let before = self.within(scope, |tracer| tracer.before(call, by, path, part, 0));
+        if is_wrapped && self.within(scope, |tracer| tracer.may_be_checked(call, by, path, part)) {
+            return false;
+        }
         let is_plain_path = path.is_some_and(|path| !path.contains(['(', ')', '*', '?', '+', '{', '[']));
         let is_known = match part {
             "body" => before.has_parser,
@@ -386,7 +432,7 @@ impl Tracer<'_, '_> {
     }
 
     /// The route that `call` adds a handler to, for `router.route("/").get(handler)`.
-    fn chained(&mut self, call: P<Node>) -> Option<Route> {
+    pub(super) fn chained(&mut self, call: P<Node>) -> Option<Route> {
         let callee = core(inside(call)?);
         if !is_access(callee) || !ROUTES.contains(&key(callee)) {
             return None;
@@ -460,7 +506,7 @@ impl Tracer<'_, '_> {
         before
     }
 
-    fn is_made_by(&mut self, value: P<Node>, maker: P<Node>) -> bool {
+    pub(super) fn is_made_by(&mut self, value: P<Node>, maker: P<Node>) -> bool {
         matches!(self.within(self.anywhere(), |tracer| tracer.thing(value)), Some(Thing::Made { by, members, .. })
             if by == maker && members.is_empty())
     }
@@ -471,7 +517,7 @@ impl Tracer<'_, '_> {
     }
 
     /// Notes what one handler does with the request before it goes on.
-    fn passes_through(&mut self, handler: P<Node>, part: &'static str, before: &mut Before) {
+    pub(super) fn passes_through(&mut self, handler: P<Node>, part: &'static str, before: &mut Before) {
         let handler = core(handler);
         match self.within(self.anywhere(), |tracer| tracer.thing(handler)) {
             Some(Thing::Made { export, by, members }) if export.module == "express" && members.is_empty() => {
@@ -482,9 +528,15 @@ impl Tracer<'_, '_> {
                 before.has_parser |= is_parser;
                 before.is_unclear |= !(is_plain && (is_parser || matches!(export.name(), "Router" | "static")));
             }
-            Some(Thing::Function(function)) => {
+            Some(Thing::Function(function, by)) => {
                 let is_for_errors = function.parameters().len() > 3;
-                before.is_unclear |= !is_for_errors && self.checks_parameter(function, 0, &[part]);
+                before.is_unclear |= !is_for_errors
+                    && self.within(self.anywhere(), |tracer| match by {
+                        _ if !tracer.scope.is_careful => tracer.checks_parameter(function, 0, &[part]),
+                        // With the handler that the wrapper got here, and not one that it got elsewhere.
+                        Some(by) => tracer.wrapped_looks(function, by, part),
+                        None => tracer.request_is_looked_at(function, 0, part),
+                    });
             }
             Some(Thing::Other(..)) if tsrs_ast::is_string_literal_like(handler) => {}
             _ => before.is_unclear = true,
@@ -626,7 +678,7 @@ impl Tracer<'_, '_> {
 }
 
 /// The call that `value` is written in as an argument, and its position.
-fn handed_to(value: P<Node>) -> Option<(P<Node>, usize)> {
+pub(super) fn handed_to(value: P<Node>) -> Option<(P<Node>, usize)> {
     let mut node = value;
     while let Some(parent) = node.parent().filter(|&parent| bare(parent) == value) {
         node = parent;
@@ -642,7 +694,7 @@ fn http(index: usize, call: P<Node>) -> Value {
 }
 
 /// Whether something was made by `express()` or `express.Router()`.
-fn is_express(export: &Export) -> bool {
+pub(super) fn is_express(export: &Export) -> bool {
     export.module == "express" && export.has_major(4..=5) && matches!(export.name(), "default" | "Router")
 }
 

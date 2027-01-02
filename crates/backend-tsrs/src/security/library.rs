@@ -53,8 +53,8 @@ pub(super) enum Thing {
         by: P<Node>,
         members: Vec<&'static str>,
     },
-    /// A function of the project.
-    Function(P<Node>),
+    /// A function of the project, and the call that made it if another function returned it.
+    Function(P<Node>, Option<P<Node>>),
     /// A class of the project.
     Class(P<Node>),
     /// An object of a class of the project.
@@ -107,7 +107,7 @@ impl Tracer<'_, '_> {
                 let holder = tsrs_ast::get_this_container(value, false, false);
                 holder.parent().filter(|&class| tsrs_ast::is_class_like(class)).map(Thing::Instance)
             }
-            Kind::ArrowFunction | Kind::FunctionExpression => Some(Thing::Function(value)),
+            Kind::ArrowFunction | Kind::FunctionExpression => Some(Thing::Function(value, None)),
             Kind::ClassExpression => Some(Thing::Class(value)),
             Kind::NewExpression => match self.thing(inside(value)?)? {
                 Thing::Export(export) => Some(Thing::Made { export, by: value, members: Vec::new() }),
@@ -143,12 +143,15 @@ impl Tracer<'_, '_> {
                 }
                 Some(Thing::Made { export, by: call, members: Vec::new() })
             }
-            Some(Thing::Function(function)) => {
+            Some(Thing::Function(function, _)) => {
                 let values = returned(function);
                 let [value] = values[..] else { return Some(Thing::Other(call, self.scope)) };
                 let Some(scope) = self.entering(function, call) else { return Some(Thing::Other(call, self.scope)) };
                 match self.within(scope, |tracer| tracer.thing(value)) {
                     None | Some(Thing::Other(..)) => Some(Thing::Other(call, self.scope)),
+                    Some(Thing::Function(inner, by)) if by.is_some() || self.unit(inner) == Some(function) => {
+                        Some(Thing::Function(inner, Some(call)))
+                    }
                     known => known,
                 }
             }
@@ -296,7 +299,7 @@ impl Tracer<'_, '_> {
         }
         match declaration.kind() {
             Kind::FunctionDeclaration | Kind::MethodDeclaration => {
-                declaration.body().map(|_| Thing::Function(declaration))
+                declaration.body().map(|_| Thing::Function(declaration, None))
             }
             Kind::ClassDeclaration => Some(Thing::Class(declaration)),
             Kind::ExportAssignment => self.thing(inside(declaration)?),
@@ -369,7 +372,8 @@ impl Tracer<'_, '_> {
         })
     }
 
-    /// What callers pass for a parameter. One of them is enough: the code then runs with it.
+    /// What callers pass for a parameter. One of them is enough: the code then runs with it. For a wrapped handler, all have to
+    /// pass the same.
     fn passed(&mut self, parameter: P<Node>) -> Option<Thing> {
         let function = parameter.parent()?;
         let index = function.parameters().iter().position(|&one| one == parameter)?;
@@ -381,17 +385,26 @@ impl Tracer<'_, '_> {
             return None;
         }
         let scope = self.one_call_out();
+        let mut all: Option<Thing> = None;
         for &call in self.callers(function).iter() {
             if !self.spend(1) {
                 return None;
             }
-            let Argument::Written(value) = argument(call, index) else { continue };
-            let found = self.within(scope, |tracer| tracer.thing(value));
-            if found.is_some() {
-                return found;
+            let found = match argument(call, index) {
+                Argument::Written(value) => self.within(scope, |tracer| tracer.thing(value)),
+                _ => None,
+            };
+            if !scope.is_careful {
+                if found.is_some() {
+                    return found;
+                }
+            } else if found.is_none() || all.as_ref().is_some_and(|known| Some(known) != found.as_ref()) {
+                return None;
+            } else {
+                all = found;
             }
         }
-        self.injected(parameter, function)
+        all.or_else(|| self.injected(parameter, function))
     }
 
     /// The object that Nest passes to a constructor. It is made from the class that the type names, unless the project
@@ -470,7 +483,7 @@ impl Tracer<'_, '_> {
                 self.within(scope, |tracer| match property.kind() {
                     Kind::PropertyAssignment => tracer.thing(property.initializer()?),
                     Kind::ShorthandPropertyAssignment => tracer.named(property.name()?),
-                    Kind::MethodDeclaration => Some(Thing::Function(property)),
+                    Kind::MethodDeclaration => Some(Thing::Function(property, None)),
                     _ => None,
                 })
             }
@@ -538,7 +551,7 @@ impl Tracer<'_, '_> {
             [value] if value.kind() == Kind::MethodDeclaration => {
                 // An object of a class that extends this one can have another method.
                 let class = class.name()?.text();
-                (!self.project.index().is_replaceable(class)).then_some(Thing::Function(value))
+                (!self.project.index().is_replaceable(class)).then_some(Thing::Function(value, None))
             }
             [value] if value.kind() == Kind::Parameter => self.passed(value),
             [value] => {
@@ -877,7 +890,7 @@ impl Tracer<'_, '_> {
                     continue;
                 }
                 let is_it = match self.within(Scope::default(), |tracer| tracer.thing(callee)) {
-                    Some(Thing::Function(other)) => other == function,
+                    Some(Thing::Function(other, _)) => other == function,
                     Some(Thing::Class(class)) => is_constructor && function.parent() == Some(class),
                     _ => false,
                 };
@@ -895,7 +908,7 @@ impl Tracer<'_, '_> {
     pub(super) fn names_of(&mut self, function: P<Node>) -> Vec<&'static str> {
         let holder = match function.kind() {
             Kind::Constructor => function.parent(),
-            Kind::ArrowFunction | Kind::FunctionExpression => {
+            Kind::ArrowFunction | Kind::FunctionExpression | Kind::CallExpression => {
                 let mut outer = function.parent();
                 while let Some(node) = outer.filter(|&node| bare(node) == function) {
                     outer = node.parent();

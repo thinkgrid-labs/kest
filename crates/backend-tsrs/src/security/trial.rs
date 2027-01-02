@@ -471,7 +471,7 @@ impl Tracer<'_, '_> {
                 }
                 tried_path(export.name(), &texts)
             }
-            Some(Thing::Function(function)) => self.tried_function(function, call, is_awaited, trial),
+            Some(Thing::Function(function, _)) => self.tried_function(function, call, is_awaited, trial),
             _ if is_access(callee) && self.is_method_of_platform(callee) => {
                 match self.tried(inside(callee)?, trial)? {
                     Val::Text(text) => self.tried_method(key(callee), &text, arguments, trial),
@@ -686,7 +686,7 @@ impl Tracer<'_, '_> {
             }
             return Some(Val::Flag(false));
         }
-        let Some(Thing::Function(function)) = self.thing(argument) else { return None };
+        let Some(Thing::Function(function, _)) = self.thing(argument) else { return None };
         for one in list {
             let is_yes = self.answer_to(function, one.clone(), trial)?.is_true();
             match name {
@@ -903,7 +903,7 @@ impl Tracer<'_, '_> {
                 return None;
             }
         }
-        let Some(Thing::Function(function)) = self.thing(inside(call)?) else { return None };
+        let Some(Thing::Function(function, _)) = self.thing(inside(call)?) else { return None };
         let is_generator = function.body_data().is_some_and(|body| body.asterisk_token.is_some());
         if is_generator || !tsrs_ast::is_async_function(function) || !call.arguments().iter().all(|&one| is_quiet(one))
         {
@@ -955,9 +955,13 @@ impl Tracer<'_, '_> {
             return None;
         }
         // What the library that calls the function gives to it, and not what its type says.
-        let request = self.entered(function, 0)?;
+        let request = self.wanting(vec!["statusCode"], |tracer| tracer.entered(function, 0))?;
         let is_request = |part: &Part| matches!(part, Part::Outside(input) if matches!(input.what, What::HttpRequest | What::ExpressRequest(_)));
-        Some(!request.is_empty() && request.iter().all(|shape| matches!(&shape[..], [part] if is_request(part))))
+        Some(
+            !request.is_empty()
+                && self.gets_response(function)
+                && request.iter().all(|shape| matches!(&shape[..], [part] if is_request(part))),
+        )
     }
 }
 
